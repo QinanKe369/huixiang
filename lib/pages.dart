@@ -137,11 +137,13 @@ class _ListsPageState extends State<ListsPage> {
       body: SafeArea(child: Column(children: [
         SizedBox(height: 44, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), children: [
           for (final c in cats)
-            Padding(padding: const EdgeInsets.only(right: 6), child: ChoiceChip(
-              label: Text(c.name),
-              selected: selCat == c.id,
-              onSelected: (_) => setState(() => selCat = c.id!),
+            Padding(padding: const EdgeInsets.only(right: 6), child: GestureDetector(
               onLongPress: () => _editCat(c),
+              child: ChoiceChip(
+                label: Text(c.name),
+                selected: selCat == c.id,
+                onSelected: (_) => setState(() => selCat = c.id!),
+              ),
             )),
           const Padding(padding: EdgeInsets.only(right: 6)),
           ActionChip(label: const Text('＋ 分类'), onPressed: _addCat),
