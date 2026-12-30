@@ -13,9 +13,8 @@ final plugin = FlutterLocalNotificationsPlugin();
 Future<void> initNotif() async {
   tzdata.initializeTimeZones();
   tz.setLocalLocation(tz.getLocation('Asia/Shanghai'));
-  await plugin.initialize(
-      settings: const InitializationSettings(
-          android: AndroidInitializationSettings('@mipmap/ic_launcher')));
+  await plugin.initialize(const InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher')));
   await _requestPermissions();
   await rescheduleAll();
 }
@@ -75,17 +74,15 @@ Future<void> scheduleTask(Task t, {String? body}) async {
   final cat = cats.where((c) => c.id == t.catId).isEmpty ? null : cats.firstWhere((c) => c.id == t.catId);
   final details = await _detailsFor(cat);
   await plugin.zonedSchedule(
-    id: t.id ?? 0,
-    title: '该做啦',
-    body: body ?? t.title,
-    scheduledDate: tz.TZDateTime.from(t.due!, tz.local),
-    notificationDetails: NotificationDetails(android: details),
+    t.id ?? 0, '该做啦', body ?? t.title,
+    tz.TZDateTime.from(t.due!, tz.local),
+    NotificationDetails(android: details),
     androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
   );
 }
 
 Future<void> cancelTask(int id) async =>
-    plugin.cancel(id: id);
+    plugin.cancel(id);
 
 // 应用启动 / 数据变化后：重排全部未完成任务的提醒
 Future<void> rescheduleAll() async {
