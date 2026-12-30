@@ -159,13 +159,18 @@ class _TaskDetailSheet extends StatefulWidget {
 
 class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   late Task t = widget.task;
-  final titleCtrl = TextEditingController(text: widget.task.title);
-  final noteCtrl = TextEditingController(text: widget.task.note);
+  late final TextEditingController titleCtrl;
+  late final TextEditingController noteCtrl;
   List<Cat> cats = [];
   List<int> pinned = [];
   String? echoLabel;
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() {
+    super.initState();
+    titleCtrl = TextEditingController(text: widget.task.title);
+    noteCtrl = TextEditingController(text: widget.task.note);
+    _load();
+  }
   Future<void> _load() async {
     cats = await DB.cats();
     pinned = t.id == null ? [] : await DB.pinnedFor(t.id!);
