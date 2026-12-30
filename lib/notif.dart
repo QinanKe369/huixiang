@@ -78,6 +78,8 @@ Future<void> scheduleTask(Task t, {String? body}) async {
     tz.TZDateTime.from(t.due!, tz.local),
     NotificationDetails(android: details),
     androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+    uiLocalNotificationDateInterpretation:
+        UILocalNotificationDateInterpretation.absoluteTime,
   );
 }
 
