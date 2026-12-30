@@ -1,0 +1,304 @@
+// dialogs.dart —— 快速录入弹层（打字/语音/AI拆句）、任务详情、语音选文件
+import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'data.dart';
+import 'nlp.dart';
+import 'notes.dart';
+import 'notif.dart';
+import 'ai.dart';
+import 'util.dart';
+
+// ---- 快速录入弹层 ----
+Future<void> openQuickAdd(BuildContext context, VoidCallback onChanged) =>
+    showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) =>
+        _QuickAddSheet(onChanged: onChanged));
+
+class _QuickAddSheet extends StatefulWidget {
+  final VoidCallback onChanged;
+  const _QuickAddSheet({required this.onChanged});
+  @override
+  State<_QuickAddSheet> createState() => _QuickAddSheetState();
+}
+
+class _QuickAddSheetState extends State<_QuickAddSheet> {
+  final ctrl = TextEditingController();
+  final stt = SpeechToText();
+  bool listening = false;
+  List<Map<String, String>> aiDrafts = [];
+  bool aiBusy = false;
+  ParsedInput? parsed;
+
+  void _refreshParse() => setState(() => parsed = parseQuick(ctrl.text));
+
+  Future<void> _mic() async {
+    if (listening) {
+      await stt.stop();
+      setState(() => listening = false);
+      return;
+    }
+    final ok = await stt.initialize();
+    if (!ok) {
+      if (mounted) ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('语音识别不可用，请检查麦克风权限')));
+      return;
+    }
+    setState(() => listening = true);
+    await stt.listen(localeId: 'zh_CN', onResult: (r) {
+      ctrl.text = r.recognizedWords;
+      _refreshParse();
+      if (r.finalResult && mounted) setState(() => listening = false);
+    });
+  }
+
+  Future<void> _aiSplit() async {
+    final text = ctrl.text.trim();
+    if (text.isEmpty) return;
+    setState(() => aiBusy = true);
+    try {
+      final drafts = await aiSplit(text);
+      setState(() => aiDrafts = drafts);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('AI 拆句失败：$e')));
+    }
+    if (mounted) setState(() => aiBusy = false);
+  }
+
+  Future<void> _save() async {
+    if (aiDrafts.isNotEmpty) {
+      // 保存 AI 拆句草稿
+      for (final d in aiDrafts) {
+        final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
+        await DB.addTask(Task(title: p.title, catId: 0,
+            priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
+            repeat: p.repeat));
+      }
+    } else {
+      final p = parseQuick(ctrl.text);
+      if (p.title.trim().isEmpty) return;
+      await DB.addTask(Task(
+        title: p.title, catId: 0, priority: p.priority,
+        dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
+      ));
+    }
+    await rescheduleAll();
+    widget.onChanged();
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: TextField(
+                controller: ctrl, autofocus: true, maxLines: 3, minLines: 1,
+                onChanged: (_) => _refreshParse(),
+                decoration: const InputDecoration(
+                    hintText: '一句话记事：明早9点交周报 重要 / 每天7点早课', border: OutlineInputBorder()),
+              )),
+              const SizedBox(width: 8),
+              CircleAvatar(radius: 22, backgroundColor:
+                  listening ? Util.red(context) : Util.purple(context),
+                child: IconButton(icon: Icon(listening ? Icons.stop : Icons.mic, color: Colors.white),
+                    onPressed: _mic)),
+            ]),
+            if (parsed != null && parsed!.chips.isNotEmpty)
+              Padding(padding: const EdgeInsets.only(top: 8), child: Wrap(spacing: 6, children: [
+                for (final c in parsed!.chips) Chip(label: Text(c, style: const TextStyle(fontSize: 11)),
+                    visualDensity: VisualDensity.compact),
+              ])),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: FilledButton.icon(
+                  icon: aiBusy ? const SizedBox(width: 16, height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.auto_awesome, size: 18),
+                  label: const Text('AI 拆句'), onPressed: aiBusy ? null : _aiSplit)),
+              const SizedBox(width: 8),
+              Expanded(child: FilledButton.icon(icon: const Icon(Icons.check, size: 18),
+                  label: const Text('保存'), onPressed: _save)),
+            ]),
+            if (aiDrafts.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('AI 拆句草稿（确认无误后点保存）',
+                  style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+              for (final d in aiDrafts) ListTile(dense: true,
+                leading: const Icon(Icons.task_alt, size: 18),
+                title: Text(d['title'] ?? ''),
+                subtitle: Text('时间：${d['dueHint']!.isEmpty ? '未识别' : d['dueHint']} · ${d['priority']}',
+                    style: const TextStyle(fontSize: 11)),
+                trailing: IconButton(icon: const Icon(Icons.close, size: 16),
+                    onPressed: () => setState(() => aiDrafts.remove(d))),
+              ),
+            ],
+          ])));
+  }
+}
+
+// ---- 任务详情 ----
+Future<void> showTaskDetail(BuildContext context, Task t, VoidCallback onChanged) async {
+  final changed = await showModalBottomSheet<bool>(
+      context: context, isScrollControlled: true,
+      builder: (_) => _TaskDetailSheet(task: t));
+  if (changed == true) {
+    await rescheduleAll();
+    onChanged();
+  }
+}
+
+class _TaskDetailSheet extends StatefulWidget {
+  final Task task;
+  const _TaskDetailSheet({required this.task});
+  @override
+  State<_TaskDetailSheet> createState() => _TaskDetailSheetState();
+}
+
+class _TaskDetailSheetState extends State<_TaskDetailSheet> {
+  late Task t = widget.task;
+  final titleCtrl = TextEditingController(text: widget.task.title);
+  final noteCtrl = TextEditingController(text: widget.task.note);
+  List<Cat> cats = [];
+  List<int> pinned = [];
+  String? echoLabel;
+  @override
+  void initState() { super.initState(); _load(); }
+  Future<void> _load() async {
+    cats = await DB.cats();
+    pinned = t.id == null ? [] : await DB.pinnedFor(t.id!);
+    setState(() {});
+  }
+  Future<void> _pickDue() async {
+    final date = await showDatePicker(context: context, firstDate: DateTime(2020),
+        lastDate: DateTime(2100), initialDate: t.due ?? DateTime.now());
+    if (date == null) return;
+    final time = await showTimePicker(context: context,
+        initialTime: TimeOfDay.fromDateTime(t.due ?? DateTime.now()));
+    final tt = time ?? const TimeOfDay(hour: 9, minute: 0);
+    setState(() => t.dueMs = DateTime(date.year, date.month, date.day, tt.hour, tt.minute)
+        .millisecondsSinceEpoch);
+  }
+  Future<void> _bindEcho() async {
+    final q = await Util.askText(context, '输入问题或关键词，从笔记库找这段话');
+    if (q == null || q.trim().isEmpty) return;
+    final hits = await searchNotes(q.trim(), top: 5);
+    if (!mounted) return;
+    final sel = await showModalBottomSheet<int>(context: context, builder: (_) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Padding(padding: EdgeInsets.all(8), child: Text('点选「就这段」绑定到本任务')),
+        for (final h in hits) ListTile(dense: true,
+            title: Text(h.text, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text(h.source, style: const TextStyle(fontSize: 11)),
+            onTap: () => Navigator.pop(context, h.chunkId)),
+        if (hits.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('没找到贴近的段落')),
+      ])));
+    if (sel != null && t.id != null) {
+      await DB.pinChunk(t.id!, sel, pinned.length);
+      await _load();
+    }
+  }
+  Future<void> _save() async {
+    t.title = titleCtrl.text.trim().isEmpty ? t.title : titleCtrl.text.trim();
+    t.note = noteCtrl.text;
+    await DB.updateTask(t);
+    Navigator.pop(context, true);
+  }
+  @override
+  Widget build(BuildContext context) {
+    return Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            TextField(controller: titleCtrl, style: const TextStyle(fontSize: 16),
+                decoration: const InputDecoration(labelText: '标题')),
+            TextField(controller: noteCtrl, maxLines: 3, minLines: 1,
+                decoration: const InputDecoration(labelText: '备注')),
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, children: [
+              // 分类
+              DropdownButton<int>(
+                value: cats.any((c) => c.id == t.catId) ? t.catId : null,
+                hint: const Text('分类'),
+                items: [for (final c in cats) DropdownMenuItem(value: c.id, child: Text(c.name))],
+                onChanged: (v) => setState(() { if (v != null) t.catId = v; }),
+              ),
+              // 优先级
+              SegmentedButton<int>(
+                segments: const [ButtonSegment(value: 0, label: Text('低')),
+                    ButtonSegment(value: 1, label: Text('中')),
+                    ButtonSegment(value: 2, label: Text('高'))],
+                selected: {t.priority},
+                onSelectionChanged: (s) => setState(() => t.priority = s.first),
+              ),
+              // 重复
+              DropdownButton<String>(
+                value: t.repeat,
+                items: const [
+                  DropdownMenuItem(value: 'none', child: Text('不重复')),
+                  DropdownMenuItem(value: 'daily', child: Text('每天')),
+                  DropdownMenuItem(value: 'weekly', child: Text('每周')),
+                  DropdownMenuItem(value: 'monthly', child: Text('每月')),
+                ],
+                onChanged: (v) => setState(() { if (v != null) t.repeat = v; }),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Icon(Icons.schedule, size: 18, color: Util.purple(context)),
+              TextButton(onPressed: _pickDue, child: Text(
+                  t.due == null ? '设置提醒时间' : '提醒：${Util.fmtDue(t.due)}')),
+              if (t.due != null) IconButton(icon: const Icon(Icons.clear, size: 16),
+                  onPressed: () => setState(() => t.dueMs = null)),
+            ]),
+            // 子任务
+            Text('子任务', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+            for (var i = 0; i < t.subs.length; i++) ListTile(dense: true,
+              leading: Checkbox(value: t.subs[i].done,
+                  onChanged: (v) => setState(() => t.subs[i].done = v ?? false)),
+              title: Text(t.subs[i].text),
+              trailing: IconButton(icon: const Icon(Icons.close, size: 16),
+                  onPressed: () => setState(() => t.subs.removeAt(i))),
+            ),
+            TextButton.icon(icon: const Icon(Icons.add, size: 16), label: const Text('添加子任务'),
+                onPressed: () async {
+                  final s = await Util.askText(context, '子任务内容');
+                  if (s != null && s.trim().isNotEmpty) setState(() => t.subs.add(SubItem(s.trim())));
+                }),
+            // 回响绑定
+            const Divider(height: 20),
+            Text('回响绑定（到点提醒时弹你笔记里的原话）',
+                style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+            for (final cid in pinned) FutureBuilder<String>(
+              future: DB.chunkText(cid),
+              builder: (context, snap) => ListTile(dense: true,
+                leading: Icon(Icons.format_quote, size: 16, color: Util.red(context)),
+                title: Text(snap.data ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
+                trailing: IconButton(icon: const Icon(Icons.close, size: 16),
+                    onPressed: () async {
+                      await DB.unpinChunk(t.id!, cid); _load();
+                    })),
+            ),
+            TextButton.icon(icon: const Icon(Icons.link, size: 16),
+                label: const Text('绑定笔记原话'), onPressed: _bindEcho),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(foregroundColor: Util.red(context)),
+                  onPressed: () async {
+                    await DB.softDelTask(t.id!); Navigator.pop(context, true);
+                  }, child: const Text('删除'))),
+              const SizedBox(width: 8),
+              Expanded(child: FilledButton(onPressed: _save, child: const Text('保存'))),
+            ]),
+          ])));
+  }
+}
+
+// ---- 选本地音频（提醒音） ----
+Future<String?> pickAudioPath() async {
+  final res = await FilePicker.platform.pickFiles(
+      type: FileType.audio, withData: false);
+  return res?.files.single.path;
+}

@@ -1,0 +1,56 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: 生成安卓平台工程
+        run: flutter create --platforms android --org com.huixiang --project-name huixiang .
+
+      - name: 注入权限与应用名
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          perms = [
+              'android.permission.POST_NOTIFICATIONS',
+              'android.permission.SCHEDULE_EXACT_ALARM',
+              'android.permission.USE_EXACT_ALARM',
+              'android.permission.VIBRATE',
+              'android.permission.RECEIVE_BOOT_COMPLETED',
+              'android.permission.RECORD_AUDIO',
+          ]
+          inject = ''.join(f'<uses-permission android:name="{x}" />' for x in perms if x not in s)
+          if inject:
+              s = s.replace('<application', inject + '<application', 1)
+          s = s.replace('android:label="huixiang"', 'android:label="回响"')
+          open(p, 'w', encoding='utf-8').write(s)
+          print('manifest patched')
+          PY
+
+      - run: flutter pub get
+      - run: flutter build apk --release
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: huixiang-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
