@@ -62,7 +62,11 @@ class Task {
 }
 
 class NoteDoc { int? id; String filename; NoteDoc({this.id, required this.filename}); }
-class NoteGroup { int? id; String name; int ord; NoteGroup({this.id, required this.name, this.ord = 0}); }
+class NoteGroup {
+  int? id; String name; int ord;
+  NoteGroup({this.id, required this.name, this.ord = 0});
+  Map<String, dynamic> toMap() => {'id': id, 'name': name, 'ord': ord};
+}
 class NoteChunk {
   int? id; int docId; int groupId; String text; int ord;
   NoteChunk({this.id, required this.docId, required this.groupId, required this.text, this.ord = 0});
@@ -106,17 +110,19 @@ class DB {
     final all = await cats();
     return (await db).insert('cats', Cat(name: name, ord: all.length).toMap()..remove('id'));
   }
-  static Future<void> renameCat(int id, String name) =>
-      (await db).update('cats', {'name': name}, where: 'id=?', whereArgs: [id]);
+  static Future<void> renameCat(int id, String name) async {
+    await (await db).update('cats', {'name': name}, where: 'id=?', whereArgs: [id]);
+  }
   static Future<void> delCat(int id, int fallbackCatId) async {
     final d = await db;
     await d.update('tasks', {'catId': fallbackCatId}, where: 'catId=?', whereArgs: [id]);
     await d.delete('catEcho', where: 'catId=?', whereArgs: [id]);
     await d.delete('cats', where: 'id=?', whereArgs: [id]);
   }
-  static Future<void> setCatAlert(int id, String? soundPath, int vibrate) =>
-      (await db).update('cats', {'soundPath': soundPath, 'vibrate': vibrate},
-          where: 'id=?', whereArgs: [id]);
+  static Future<void> setCatAlert(int id, String? soundPath, int vibrate) async {
+    await (await db).update('cats', {'soundPath': soundPath, 'vibrate': vibrate},
+        where: 'id=?', whereArgs: [id]);
+  }
 
   // ---- 任务 ----
   static Future<List<Task>> tasks({bool trash = false}) async {
@@ -174,8 +180,9 @@ class DB {
     await d.update('chunks', {'groupId': fallback}, where: 'groupId=?', whereArgs: [id]);
     await d.delete('groups', where: 'id=?', whereArgs: [id]);
   }
-  static Future<void> renameGroup(int id, String name) =>
-      (await db).update('groups', {'name': name}, where: 'id=?', whereArgs: [id]);
+  static Future<void> renameGroup(int id, String name) async {
+    await (await db).update('groups', {'name': name}, where: 'id=?', whereArgs: [id]);
+  }
   static Future<int> addDoc(String filename) async {
     final id = await (await db).insert('docs', {'filename': filename});
     return id;
