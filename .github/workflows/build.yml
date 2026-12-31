@@ -43,7 +43,11 @@ jobs:
               s = s.replace('<application', inject + '<application', 1)
           s = s.replace('android:label="huixiang"', 'android:label="回响"')
           open(p, 'w', encoding='utf-8').write(s)
-          print('manifest patched')
+          g = 'android/app/build.gradle'
+          t = open(g, encoding='utf-8').read()
+          t = t.replace('compileSdk = flutter.compileSdkVersion', 'compileSdk = 35')
+          open(g, 'w', encoding='utf-8').write(t)
+          print('manifest + gradle patched')
           PY
           RES=android/app/src/main/res
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
