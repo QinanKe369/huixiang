@@ -1,6 +1,7 @@
 package com.huixiang.huixiang
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
@@ -9,7 +10,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -19,8 +19,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 闪念本地存储与自动归位（原生 SQLite 直写 huixiang.db，与 Flutter sqflite 共用同一数据库）
- * 不依赖 Flutter 引擎启动，不开 App 也能秒记、自动归位、写改动历史。
+ * 本地存储与自动归位（原生 SQLite 直写 huixiang.db，与 Flutter sqflite 共用同一数据库）
+ * 支持：任务自动归位、笔记库归位（groups/chunks/docs）、纯录音胶囊、快照改归位与撤回、小组件今日打勾、原生精确闹钟。
  */
 object FlashStore {
     private val lock = Any()
@@ -32,18 +32,25 @@ object FlashStore {
     const val COLOR_REMIND = 2
     const val COLOR_NONE = 3
     const val COLOR_SUB = 4
+    const val COLOR_NOTE = 5
+
+    const val DEFAULT_NOTE_GROUP = "闪念笔记"
+    private val VOICE_RE = Regex("""\[hxvoice:([^\]|]+)\|(\d+)\]""")
 
     data class QuickParsed(val title: String, val priority: Int, val dueMs: Long?, val repeat: String)
     data class PlaceOutcome(val ok: Boolean, val desc: String, val kind: String, val targetId: Int)
     data class SimpleTask(val id: Int, val title: String, val note: String, val catId: Int, val subs: String)
+    data class NoteGroupItem(val id: Int, val name: String)
 
-    // ---------------- 数据库打开 ----------------
+    // ---------------- 数据库打开（修 busy_timeout 必须执行游标才生效） ----------------
     private fun openDb(context: Context): SQLiteDatabase? {
         return try {
             val f = context.getDatabasePath(DB_NAME)
             if (!f.exists()) return null
             val d = SQLiteDatabase.openDatabase(f.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
-            try { d.rawQuery("PRAGMA busy_timeout = 3000", null)?.close() } catch (_: Exception) {}
+            try {
+                d.rawQuery("PRAGMA busy_timeout = 4000", null).use { it.moveToFirst() }
+            } catch (_: Exception) {}
             d
         } catch (_: Exception) { null }
     }
@@ -58,6 +65,20 @@ object FlashStore {
         } catch (_: Exception) {}
     }
 
+    // ---------------- 音频标记工具（Flutter 端按同一格式解析） ----------------
+    fun voiceTagOf(path: String, sec: Int): String = "[hxvoice:$path|$sec]"
+
+    fun hasVoice(text: String): Boolean = text.contains("[hxvoice:")
+
+    fun voiceLabelOf(text: String): String {
+        val m = VOICE_RE.find(text) ?: return ""
+        val sec = m.groupValues[2].toIntOrNull() ?: 0
+        return "🎙 语音（${sec}秒）"
+    }
+
+    fun stripVoiceTag(text: String): String = VOICE_RE.replace(text, "").trim()
+
+    // ---------------- 分类 / 笔记分组 / 文档 ----------------
     private fun catNameOf(cats: List<Pair<Int, String>>, id: Int): String {
         for (c in cats) if (c.first == id) return c.second
         return "未分类"
@@ -66,15 +87,70 @@ object FlashStore {
     fun catList(context: Context): List<Pair<Int, String>> = synchronized(lock) {
         val out = ArrayList<Pair<Int, String>>()
         val db = openDb(context) ?: return out
+        try { out.addAll(catListInner(db)) } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
+        out
+    }
+
+    private fun catListInner(db: SQLiteDatabase): List<Pair<Int, String>> {
+        val out = ArrayList<Pair<Int, String>>()
+        db.rawQuery("SELECT id, name FROM cats ORDER BY ord, id", null).use { c ->
+            while (c.moveToNext()) out.add(Pair(c.getInt(0), c.getString(1) ?: ""))
+        }
+        return out
+    }
+
+    private fun groupListInner(db: SQLiteDatabase): List<NoteGroupItem> {
+        val out = ArrayList<NoteGroupItem>()
+        db.rawQuery("SELECT id, name FROM groups ORDER BY ord, id", null).use { c ->
+            while (c.moveToNext()) out.add(NoteGroupItem(c.getInt(0), c.getString(1) ?: ""))
+        }
+        return out
+    }
+
+    fun groupList(context: Context): List<NoteGroupItem> = synchronized(lock) {
+        val out = ArrayList<NoteGroupItem>()
+        val db = openDb(context) ?: return out
         try {
-            db.rawQuery("SELECT id, name FROM cats ORDER BY ord, id", null).use { c ->
-                while (c.moveToNext()) out.add(Pair(c.getInt(0), c.getString(1) ?: ""))
-            }
+            out.addAll(groupListInner(db))
         } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
         out
     }
 
-    // ---------------- 一句话时间/优先级解析（与 lib/nlp.dart 修复版一致） ----------------
+    // 取或建「闪念笔记」分组（默认落点）
+    private fun ensureGroupInner(db: SQLiteDatabase, wantedId: Int?): Pair<Int, String> {
+        val groups = groupListInner(db)
+        if (wantedId != null && wantedId > 0) {
+            for (g in groups) if (g.id == wantedId) return Pair(g.id, g.name)
+        }
+        for (g in groups) if (g.name == DEFAULT_NOTE_GROUP) return Pair(g.id, g.name)
+        var maxOrd = 0
+        db.rawQuery("SELECT COALESCE(MAX(ord), 0) FROM groups", null).use { c ->
+            if (c.moveToFirst()) maxOrd = c.getInt(0)
+        }
+        val cv = ContentValues()
+        cv.put("name", DEFAULT_NOTE_GROUP); cv.put("ord", maxOrd + 1)
+        val newId = db.insert("groups", null, cv)
+        return Pair(newId.toInt(), DEFAULT_NOTE_GROUP)
+    }
+
+    fun ensureDefaultGroupId(context: Context): Int = synchronized(lock) {
+        val db = openDb(context) ?: return 0
+        try {
+            val r = ensureGroupInner(db, null)
+            r.first
+        } catch (_: Exception) { 0 } finally { try { db.close() } catch (_: Exception) {} }
+    }
+
+    // docs 表（id, filename）建或复用「闪念速记」文档，chunks 通过 docId 关联
+    private fun ensureFlashDocInner(db: SQLiteDatabase): Int {
+        db.rawQuery("SELECT id FROM docs WHERE filename=? LIMIT 1", arrayOf("闪念速记")).use { c ->
+            if (c.moveToFirst()) return c.getInt(0)
+        }
+        val cv = ContentValues(); cv.put("filename", "闪念速记")
+        return db.insert("docs", null, cv).toInt()
+    }
+
+    // ---------------- 一句话时间/优先级解析（与 lib/nlp.dart 一致） ----------------
     private val weekMap: LinkedHashMap<String, Int> by lazy {
         val m = LinkedHashMap<String, Int>()
         val arr = listOf("周一" to 1, "周二" to 2, "周三" to 3, "周四" to 4, "周五" to 5, "周六" to 6, "周日" to 7,
@@ -99,8 +175,8 @@ object FlashStore {
         val nMonth = nowCal.get(Calendar.MONTH)
         val nDay = nowCal.get(Calendar.DAY_OF_MONTH)
 
-        if (Regex("(^|\\s)p0(\\s|$)|p1|重要|紧急|立刻|马上", RegexOption.IGNORE_CASE).containsMatchIn(s) ||
-            Regex("重要|紧急|立刻|马上").containsMatchIn(s)) priority = 2
+        if (Regex("重要|紧急|立刻|马上").containsMatchIn(s) ||
+            Regex("(^|\\s)p1(\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(s)) priority = 2
         if (Regex("(^|\\s)p3(\\s|$)").containsMatchIn(s) || Regex("不重要|随便|有空").containsMatchIn(s)) priority = 0
 
         val day = Calendar.getInstance()
@@ -193,7 +269,7 @@ object FlashStore {
         return QuickParsed(title, priority, dueMs, repeat)
     }
 
-    // ---------------- 相似度（与 notes.dart 一致：二元+单字指纹余弦） ----------------
+    // ---------------- 相似度（二元+单字指纹余弦） ----------------
     private fun fingerprint(text: String): HashMap<String, Int> {
         val t = text.replace(Regex("""\s+"""), "")
         val f = HashMap<String, Int>()
@@ -223,15 +299,15 @@ object FlashStore {
         return dot / (sqrt(na) * sqrt(nb))
     }
 
-    // ---------------- 任务读写辅助 ----------------
-    private fun insertTask(db: SQLiteDatabase, title: String, catId: Int, priority: Int, dueMs: Long?, repeat: String): Long {
+    // ---------------- 任务 / 子任务 / 笔记写入 ----------------
+    private fun insertTask(db: SQLiteDatabase, title: String, catId: Int, priority: Int, dueMs: Long?, repeat: String, note: String = ""): Int {
         val cv = ContentValues()
-        cv.put("title", title); cv.put("note", ""); cv.put("catId", catId); cv.put("priority", priority)
+        cv.put("title", title); cv.put("note", note); cv.put("catId", catId); cv.put("priority", priority)
         if (dueMs != null) cv.put("dueMs", dueMs) else cv.putNull("dueMs")
         cv.put("repeat", repeat); cv.put("done", 0); cv.putNull("doneAtMs"); cv.putNull("deletedAtMs")
         cv.put("subs", "[]"); cv.put("color", 0); cv.put("alertMode", 0); cv.putNull("taskSound")
         cv.put("vibProfile", 0); cv.put("vibOnMs", -1); cv.put("vibOffMs", -1); cv.put("vibDurSec", -1); cv.put("leadMin", 0)
-        return db.insert("tasks", null, cv)
+        return db.insert("tasks", null, cv).toInt()
     }
 
     private fun appendSub(db: SQLiteDatabase, taskId: Int, text: String) {
@@ -254,40 +330,121 @@ object FlashStore {
         }
         val src = try { JSONArray(old) } catch (_: Exception) { JSONArray() }
         val out = JSONArray()
+        var removed = false
         for (i in 0 until src.length()) {
             val item = src.optJSONObject(i) ?: continue
-            if (item.optString("t") != text) out.put(item)
+            if (!removed && item.optString("t") == text) { removed = true; continue }
+            out.put(item)
         }
         val cv = ContentValues(); cv.put("subs", out.toString())
         db.update("tasks", cv, "id=?", arrayOf(taskId.toString()))
     }
 
-    // ---------------- 主入口：记一条闪念并自动归位 ----------------
-    fun place(context: Context, raw: String): PlaceOutcome = synchronized(lock) {
-        val text = raw.trim()
-        if (text.isEmpty()) return@synchronized PlaceOutcome(false, "内容为空", "", 0)
+    private fun insertChunkInner(db: SQLiteDatabase, groupId: Int, text: String): Int {
+        val docId = ensureFlashDocInner(db)
+        var ord = 1
+        db.rawQuery("SELECT COALESCE(MAX(ord), 0) FROM chunks WHERE groupId=?", arrayOf(groupId.toString())).use { c ->
+            if (c.moveToFirst()) ord = c.getInt(0) + 1
+        }
+        val cv = ContentValues()
+        cv.put("docId", docId); cv.put("groupId", groupId); cv.put("text", text); cv.put("ord", ord)
+        return db.insert("chunks", null, cv).toInt()
+    }
+
+    private fun placeToNoteInner(db: SQLiteDatabase, body: String, groupHint: Int?, audioPath: String?, durationSec: Int): Triple<Int, Int, String> {
+        val g = ensureGroupInner(db, groupHint)
+        val text = when {
+            !audioPath.isNullOrEmpty() && body.isNotEmpty() -> "${voiceTagOf(audioPath, durationSec)} $body"
+            !audioPath.isNullOrEmpty() -> voiceTagOf(audioPath, durationSec)
+            else -> body
+        }
+        val cleanLabel = if (!audioPath.isNullOrEmpty() && body.isEmpty())
+            "🎙 语音闪念（${durationSec}秒）"
+        else if (!audioPath.isNullOrEmpty())
+            "🎙 语音（${durationSec}秒） $body"
+        else body
+        val chunkId = insertChunkInner(db, g.first, text)
+        return Triple(chunkId, g.first, g.second + "\u0000" + cleanLabel)
+    }
+
+    // ---------------- 主入口：记一条闪念（文字/录音），可自动归位或进笔记库 ----------------
+    fun place(
+        context: Context,
+        raw: String,
+        forceNote: Boolean = false,
+        noteGroupId: Int = 0,
+        audioPath: String? = null,
+        durationSec: Int = 0
+    ): PlaceOutcome = synchronized(lock) {
+        var text = raw.trim()
+        val hasNotePrefix = text.startsWith("笔记：") || text.startsWith("笔记:") || text.startsWith("#笔记")
+        if (hasNotePrefix) {
+            text = when {
+                text.startsWith("笔记：") -> text.substring(3)
+                text.startsWith("笔记:") -> text.substring(3)
+                text.startsWith("#笔记") -> text.removePrefix("#笔记")
+                else -> text
+            }.trim()
+        }
+        val toNote = forceNote || hasNotePrefix
+        if (text.isEmpty() && audioPath.isNullOrEmpty()) return@synchronized PlaceOutcome(false, "内容为空", "", 0)
+
         val db = openDb(context) ?: return@synchronized PlaceOutcome(false, "打不开本地数据库", "", 0)
         try {
-            val cats = ArrayList<Pair<Int, String>>()
-            db.rawQuery("SELECT id, name FROM cats ORDER BY ord, id", null).use { c ->
-                while (c.moveToNext()) cats.add(Pair(c.getInt(0), c.getString(1) ?: ""))
+            // A. 进笔记库
+            if (toNote) {
+                val r = placeToNoteInner(db, text, if (noteGroupId > 0) noteGroupId else null, audioPath, durationSec)
+                val chunkId = r.first
+                val groupId = r.second
+                val parts = r.third.split("\u0000")
+                val groupName = parts[0]
+                val cleanLabel = parts.getOrElse(1) { text }
+                logHistory(db, "闪念入笔记", "「${text.ifEmpty { cleanLabel }}」→ 笔记库「$groupName」")
+                addCapsule(context, cleanLabel, "note", chunkId, "", "笔记 · $groupName", COLOR_NOTE, groupId, 0L, body = text, audio = (audioPath ?: ""), dur = durationSec)
+                notifyDataChanged(context)
+                return@synchronized PlaceOutcome(true, "已存进笔记库「$groupName」", "note", chunkId)
             }
+
+            // B. 录音胶囊（默认自动归位）：不猜语义，直接建到未分类，note 里带音频标记；若附带了时间词则尊重时间
+            if (!audioPath.isNullOrEmpty()) {
+                val p = if (text.isNotEmpty()) parseQuick(text) else null
+                val title = if (text.isNotEmpty()) (p?.title?.ifEmpty { text } ?: text) else "🎙 语音闪念（${durationSec}秒）"
+                val noteVal = voiceTagOf(audioPath, durationSec)
+                val dueMs = p?.dueMs
+                val newId = insertTask(db, title, 0, p?.priority ?: 1, dueMs, p?.repeat ?: "none", noteVal)
+                var desc = "已存到「未分类」（带语音，可播放）"
+                var tag = "语音 · 未分类"
+                var ctype = COLOR_NONE
+                if (dueMs != null) {
+                    val sdf = SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
+                    desc = "已建语音提醒（${sdf.format(Date(dueMs))}）"
+                    tag = "提醒 · " + SimpleDateFormat("M-d HH:mm", Locale.CHINA).format(Date(dueMs))
+                    ctype = COLOR_REMIND
+                    addNativeAlarmId(context, newId)
+                    scheduleNativeAlarm(context, newId, dueMs, 0)
+                    pref(context).edit().putLong("alarm_ms_$newId", dueMs).apply()
+                }
+                logHistory(db, "语音闪念", "「$title」→ $desc")
+                addCapsule(context, title, "task", newId, "", tag, ctype, 0, dueMs ?: 0L, body = text, audio = audioPath, dur = durationSec)
+                notifyDataChanged(context)
+                return@synchronized PlaceOutcome(true, desc, "task", newId)
+            }
+
+            // C. 纯文字自动归位
+            val cats = catListInner(db)
             val openTasks = ArrayList<SimpleTask>()
             db.rawQuery("SELECT id, title, note, catId, subs FROM tasks WHERE done=0 AND deletedAtMs IS NULL ORDER BY dueMs IS NULL, dueMs, priority DESC, id", null).use { c ->
                 while (c.moveToNext()) openTasks.add(SimpleTask(c.getInt(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3), c.getString(4) ?: "[]"))
             }
-
             val p = parseQuick(text)
             val cleanTitle = p.title.trim().ifEmpty { text }
             val qf = fingerprint(text)
-
             var bestTask: SimpleTask? = null
             var bestTaskScore = 0.0
             for (t in openTasks) {
                 val sc = similarity(qf, fingerprint("${t.title} ${t.note}"))
                 if (sc > bestTaskScore) { bestTaskScore = sc; bestTask = t }
             }
-
             var bestCat: Pair<Int, String>? = null
             var bestCatScore = 0.0
             for (c in cats) {
@@ -302,18 +459,16 @@ object FlashStore {
                 val bt = bestTask!!
                 appendSub(db, bt.id, cleanTitle)
                 val pct = (bestTaskScore * 100).roundToInt()
-                logHistory(db, "闪念归位", "「$text」→ 归入任务「${bt.title}」子任务（贴合度 ${pct}%）[侧边速记]")
-                addCapsule(context, text, cleanTitle, "sub", bt.id, cleanTitle,
-                    "子任务 · ${bt.title}", COLOR_SUB, bt.catId, 0L)
-                sendChangedBroadcast(context)
+                logHistory(db, "闪念归位", "「$text」→ 归入任务「${bt.title}」子任务（贴合度 ${pct}%）")
+                addCapsule(context, text, "sub", bt.id, cleanTitle, "子任务 · ${bt.title}", COLOR_SUB, bt.catId, 0L)
+                notifyDataChanged(context)
                 return@synchronized PlaceOutcome(true, "已挂到任务「${bt.title}」的子任务里", "sub", bt.id)
             }
 
             val targetCatId = if (bestCat != null && bestCatScore >= 0.12) bestCat!!.first else 0
-            val newIdLong = insertTask(db, cleanTitle, targetCatId, p.priority, p.dueMs, p.repeat)
-            val newId = newIdLong.toInt()
+            val newId = insertTask(db, cleanTitle, targetCatId, p.priority, p.dueMs, p.repeat)
             var where = "新建任务到「${catNameOf(cats, targetCatId)}」"
-            var tag = (if (targetCatId == 0) "未分类" else "分类 · ${catNameOf(cats, targetCatId)}")
+            var tag = if (targetCatId == 0) "未分类" else "分类 · ${catNameOf(cats, targetCatId)}"
             var cType = if (targetCatId == 0) COLOR_NONE else COLOR_CAT
             if (p.dueMs != null) {
                 val sdf = SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
@@ -322,12 +477,11 @@ object FlashStore {
                 cType = COLOR_REMIND
                 addNativeAlarmId(context, newId)
                 scheduleNativeAlarm(context, newId, p.dueMs, 0)
-                context.getSharedPreferences("hx_native", Context.MODE_PRIVATE).edit()
-                    .putLong("alarm_ms_$newId", p.dueMs).apply()
+                pref(context).edit().putLong("alarm_ms_$newId", p.dueMs).apply()
             }
-            logHistory(db, "闪念归位", "「$text」→ $where [侧边速记]")
-            addCapsule(context, text, cleanTitle, "task", newId, "", tag, cType, targetCatId, p.dueMs ?: 0L)
-            sendChangedBroadcast(context)
+            logHistory(db, "闪念归位", "「$text」→ $where")
+            addCapsule(context, text, "task", newId, "", tag, cType, targetCatId, p.dueMs ?: 0L)
+            notifyDataChanged(context)
             PlaceOutcome(true, where, "task", newId)
         } catch (e: Exception) {
             PlaceOutcome(false, "归位失败：${e.message ?: "异常"}", "", 0)
@@ -336,7 +490,7 @@ object FlashStore {
         }
     }
 
-    // ---------------- 最近胶囊（存原生 prefs，最多 8 条） ----------------
+    // ---------------- 最近胶囊（prefs 存储） ----------------
     private const val PREF_CAPS = "capsules"
 
     private fun pref(context: Context) = context.getSharedPreferences("hx_native", Context.MODE_PRIVATE)
@@ -350,18 +504,23 @@ object FlashStore {
         pref(context).edit().putString(PREF_CAPS, arr.toString()).apply()
     }
 
-    private fun addCapsule(context: Context, text: String, clean: String, kind: String, targetId: Int,
-                           subText: String, tag: String, color: Int, catId: Int, dueMs: Long) {
+    private fun addCapsule(context: Context, rawText: String, kind: String, targetId: Int,
+                           subText: String, tag: String, color: Int, catId: Int, dueMs: Long,
+                           body: String = "", audio: String = "", dur: Int = 0) {
         val old = capsulesArray(context)
         val out = JSONArray()
         val o = JSONObject()
-        o.put("token", System.currentTimeMillis() + (0..99).random())
+        o.put("token", System.currentTimeMillis() * 100 + (0..99).random())
         o.put("ts", System.currentTimeMillis())
-        o.put("text", text); o.put("clean", clean); o.put("kind", kind)
+        o.put("text", rawText)
+        o.put("body", body); o.put("audio", audio); o.put("dur", dur)
+        o.put("kind", kind)
         o.put("targetId", targetId); o.put("subText", subText); o.put("tag", tag)
         o.put("color", color); o.put("catId", catId); o.put("dueMs", dueMs)
+        o.put("moved", false)
+        o.put("undo", JSONArray())
         out.put(o)
-        for (i in 0 until minOf(old.length(), 7)) {
+        for (i in 0 until minOf(old.length(), 9)) {
             val item = old.optJSONObject(i) ?: continue
             out.put(item)
         }
@@ -374,7 +533,128 @@ object FlashStore {
         return Triple("分类 · $catName", COLOR_CAT, catId)
     }
 
-    fun moveCapsule(context: Context, token: Long, newCatId: Int): String = synchronized(lock) {
+    // 当前位置的 DB 快照（供「撤回改动」恢复）
+    private fun snapshotCurrent(db: SQLiteDatabase, o: JSONObject): JSONObject? {
+        try {
+            val snap = JSONObject()
+            val kind = o.optString("kind")
+            snap.put("kind", kind); snap.put("targetId", o.optInt("targetId"))
+            snap.put("subText", o.optString("subText")); snap.put("tag", o.optString("tag"))
+            snap.put("color", o.optInt("color")); snap.put("catId", o.optInt("catId")); snap.put("dueMs", o.optLong("dueMs"))
+            val data = JSONObject()
+            when (kind) {
+                "task" -> {
+                    val tid = o.optInt("targetId")
+                    db.rawQuery("SELECT title, note, catId, priority, dueMs, repeat, color, alertMode, taskSound, vibProfile, vibOnMs, vibOffMs, vibDurSec, leadMin, subs FROM tasks WHERE id=?", arrayOf(tid.toString())).use { c ->
+                        if (!c.moveToFirst()) return null
+                        data.put("id", tid)
+                        data.put("title", c.getString(0) ?: "")
+                        data.put("note", c.getString(1) ?: "")
+                        data.put("catId", c.getInt(2))
+                        data.put("priority", c.getInt(3))
+                        if (c.isNull(4)) data.put("dueMs", JSONObject.NULL) else data.put("dueMs", c.getLong(4))
+                        data.put("repeat", c.getString(5) ?: "none")
+                        data.put("color", c.getInt(6)); data.put("alertMode", c.getInt(7))
+                        if (c.isNull(8)) data.put("taskSound", JSONObject.NULL) else data.put("taskSound", c.getString(8))
+                        data.put("vibProfile", c.getInt(9)); data.put("vibOnMs", c.getInt(10))
+                        data.put("vibOffMs", c.getInt(11)); data.put("vibDurSec", c.getInt(12))
+                        data.put("leadMin", c.getInt(13)); data.put("subs", c.getString(14) ?: "[]")
+                    }
+                }
+                "note" -> {
+                    val cid = o.optInt("targetId")
+                    db.rawQuery("SELECT docId, groupId, text, ord FROM chunks WHERE id=?", arrayOf(cid.toString())).use { c ->
+                        if (!c.moveToFirst()) return null
+                        data.put("id", cid)
+                        data.put("docId", c.getInt(0)); data.put("groupId", c.getInt(1))
+                        data.put("text", c.getString(2) ?: ""); data.put("ord", c.getInt(3))
+                    }
+                }
+                "sub" -> {
+                    data.put("parentId", o.optInt("targetId"))
+                    data.put("subText", o.optString("subText"))
+                }
+                else -> return null
+            }
+            snap.put("data", data)
+            return snap
+        } catch (_: Exception) { return null }
+    }
+
+    // 移除当前胶囊位置对应的 DB 产物
+    private fun removeAtPosition(context: Context, db: SQLiteDatabase, o: JSONObject, softDeleteTask: Boolean) {
+        val kind = o.optString("kind")
+        val id = o.optInt("targetId")
+        when (kind) {
+            "task" -> {
+                val cv = ContentValues()
+                if (softDeleteTask) {
+                    cv.put("deletedAtMs", System.currentTimeMillis())
+                    db.update("tasks", cv, "id=?", arrayOf(id.toString()))
+                } else {
+                    db.delete("tasks", "id=?", arrayOf(id.toString()))
+                }
+                cancelNativeAlarm(context, id)
+                dismissFlutterNotifications(context, id)
+            }
+            "note" -> {
+                db.delete("chunks", "id=?", arrayOf(id.toString()))
+            }
+            "sub" -> {
+                removeSub(db, id, o.optString("subText"))
+            }
+        }
+    }
+
+    private fun restoreFromSnapshot(db: SQLiteDatabase, snap: JSONObject) {
+        val data = snap.getJSONObject("data")
+        val kind = snap.optString("kind")
+        when (kind) {
+            "task" -> {
+                val cv = ContentValues()
+                cv.put("id", data.getInt("id"))
+                cv.put("title", data.optString("title"))
+                cv.put("note", data.optString("note"))
+                cv.put("catId", data.optInt("catId")); cv.put("priority", data.optInt("priority"))
+                if (data.isNull("dueMs")) cv.putNull("dueMs") else cv.put("dueMs", data.optLong("dueMs"))
+                cv.put("repeat", data.optString("repeat", "none"))
+                cv.put("done", 0); cv.putNull("doneAtMs"); cv.putNull("deletedAtMs")
+                cv.put("subs", data.optString("subs", "[]")); cv.put("color", data.optInt("color"))
+                cv.put("alertMode", data.optInt("alertMode"))
+                if (data.isNull("taskSound")) cv.putNull("taskSound") else cv.put("taskSound", data.optString("taskSound"))
+                cv.put("vibProfile", data.optInt("vibProfile")); cv.put("vibOnMs", data.optInt("vibOnMs"))
+                cv.put("vibOffMs", data.optInt("vibOffMs")); cv.put("vibDurSec", data.optInt("vibDurSec"))
+                cv.put("leadMin", data.optInt("leadMin"))
+                try {
+                    db.insert("tasks", null, cv)
+                } catch (_: Exception) {
+                    cv.remove("id")
+                    db.insert("tasks", null, cv)
+                }
+            }
+            "note" -> {
+                val cv = ContentValues()
+                cv.put("id", data.getInt("id")); cv.put("docId", data.getInt("docId"))
+                cv.put("groupId", data.getInt("groupId")); cv.put("text", data.optString("text"))
+                cv.put("ord", data.optInt("ord"))
+                try { db.insert("chunks", null, cv) } catch (_: Exception) { cv.remove("id"); db.insert("chunks", null, cv) }
+            }
+            "sub" -> {
+                appendSub(db, data.getInt("parentId"), data.optString("subText"))
+            }
+        }
+    }
+
+    private fun updateCapsuleAfterMove(o: JSONObject, newKind: String, newTargetId: Int, newSubText: String, tag: String, color: Int, catId: Int, dueMs: Long) {
+        o.put("kind", newKind); o.put("targetId", newTargetId); o.put("subText", newSubText)
+        o.put("tag", tag); o.put("color", color); o.put("catId", catId); o.put("dueMs", dueMs)
+        o.put("moved", true)
+    }
+
+    /**
+     * 改归位：destKind = "cat"（destId = catId，0=未分类）或 "note"（destId = 笔记分组 groupId）
+     */
+    fun moveCapsule(context: Context, token: Long, destKind: String, destId: Int): String = synchronized(lock) {
         val arr = capsulesArray(context)
         var found: JSONObject? = null
         for (i in 0 until arr.length()) {
@@ -382,80 +662,163 @@ object FlashStore {
             if (o != null && o.optLong("token") == token) { found = o; break }
         }
         if (found == null) return@synchronized "这条胶囊已不存在"
+        val curKind = found.optString("kind")
+        if (destKind == "cat" && curKind == "task" && found.optInt("catId") == destId && found.optLong("dueMs") == 0L) {
+            return@synchronized "本来就在这个分类里"
+        }
+        if (destKind == "note" && curKind == "note" && found.optInt("catId") == destId) {
+            return@synchronized "本来就在这个笔记分组里"
+        }
+
         val db = openDb(context) ?: return@synchronized "打不开数据库"
         try {
-            val cats = catListInner(db)
-            val cname = catNameOf(cats, newCatId)
-            val kind = found.optString("kind")
-            val clean = found.optString("clean").ifEmpty { found.optString("text") }
-            if (kind == "sub") {
-                val tid = found.optInt("targetId")
-                val subT = found.optString("subText")
-                removeSub(db, tid, subT)
-                val newId = insertTask(db, clean, newCatId, 1, null, "none").toInt()
-                found.put("kind", "task"); found.put("targetId", newId); found.put("catId", newCatId)
-                val tg = catTag(newCatId, cname, 0L)
-                found.put("tag", tg.first); found.put("color", tg.second)
-                logHistory(db, "手动归位", "「$clean」从子任务改为独立任务归入「$cname」")
+            val bodyText = found.optString("body").ifEmpty { stripVoiceTag(found.optString("text")) }
+            val audioStr = found.optString("audio")
+            val audioPath = if (audioStr.isNotEmpty()) audioStr else null
+            val audioDur = found.optInt("dur", 0)
+            val isVoice = audioPath != null
+
+            val curUndo = found.optJSONArray("undo") ?: JSONArray()
+            if (curUndo.length() >= 6) curUndo.remove(0)
+            val snap = snapshotCurrent(db, found)
+            if (snap != null) curUndo.put(snap)
+
+            removeAtPosition(context, db, found, false)
+            var desc = ""
+
+            if (destKind == "note") {
+                val r = placeToNoteInner(db, bodyText, destId, audioPath, audioDur)
+                val chunkId = r.first
+                val groupId = r.second
+                val parts = r.third.split("\u0000")
+                val groupName = parts[0]
+                val cleanLabel = parts.getOrElse(1) { bodyText }
+                val newTag = "笔记 · $groupName"
+                found.put("text", cleanLabel)
+                updateCapsuleAfterMove(found, "note", chunkId, "", newTag, COLOR_NOTE, groupId, 0L)
+                desc = "已改放到笔记库「$groupName」"
+                logHistory(db, "手动归位", "「$cleanLabel」→ $desc")
             } else {
-                val tid = found.optInt("targetId")
-                val cv = ContentValues(); cv.put("catId", newCatId)
-                db.update("tasks", cv, "id=?", arrayOf(tid.toString()))
-                var due = found.optLong("dueMs")
-                db.rawQuery("SELECT dueMs FROM tasks WHERE id=?", arrayOf(tid.toString())).use { c ->
-                    if (c.moveToFirst() && !c.isNull(0)) due = c.getLong(0)
+                val newCatId = destId
+                val cats = catListInner(db)
+                val cname = catNameOf(cats, newCatId)
+                var dueMs: Long? = null
+                var repeat = "none"
+                var priority = 1
+                if (curKind == "task" && snap != null) {
+                    val d = snap.getJSONObject("data")
+                    if (!d.isNull("dueMs")) dueMs = d.optLong("dueMs")
+                    repeat = d.optString("repeat", "none")
+                    priority = d.optInt("priority", 1)
                 }
-                found.put("catId", newCatId)
-                val tg = catTag(newCatId, cname, due)
-                found.put("tag", tg.first); found.put("color", tg.second)
-                logHistory(db, "手动归位", "「$clean」改放到「$cname」")
+                val noteVal = if (audioPath != null) voiceTagOf(audioPath, audioDur) else ""
+                val title = if (isVoice) (bodyText.ifEmpty { "🎙 语音闪念（${audioDur}秒）" }) else bodyText
+                val newId = insertTask(db, title, newCatId, priority, dueMs, repeat, noteVal)
+                if (dueMs != null) {
+                    addNativeAlarmId(context, newId)
+                    scheduleNativeAlarm(context, newId, dueMs, 0)
+                    pref(context).edit().putLong("alarm_ms_$newId", dueMs).apply()
+                }
+                val tg = catTag(newCatId, cname, dueMs ?: 0L)
+                found.put("text", title)
+                updateCapsuleAfterMove(found, "task", newId, "", tg.first, tg.second, newCatId, dueMs ?: 0L)
+                desc = "已改放到「$cname」"
+                logHistory(db, "手动归位", "「$title」→ $desc")
             }
+            found.put("undo", curUndo)
             saveCapsules(context, arr)
-            sendChangedBroadcast(context)
-            "已改放到「$cname」"
+            notifyDataChanged(context)
+            desc
         } catch (e: Exception) {
             "改归位失败：${e.message}"
         } finally { try { db.close() } catch (_: Exception) {} }
     }
 
-    private fun catListInner(db: SQLiteDatabase): List<Pair<Int, String>> {
-        val out = ArrayList<Pair<Int, String>>()
-        db.rawQuery("SELECT id, name FROM cats ORDER BY ord, id", null).use { c ->
-            while (c.moveToNext()) out.add(Pair(c.getInt(0), c.getString(1) ?: ""))
-        }
-        return out
-    }
-
-    fun deleteCapsule(context: Context, token: Long): String = synchronized(lock) {
+    /**
+     * 撤销：若改过归位（moved=true）则撤回最近一次改动、回到上一位置；若从未改过则撤销整条闪念（任务进回收站可恢复）。
+     * 返回 Pair<提示文案, 是否从列表移除>
+     */
+    fun undoCapsule(context: Context, token: Long): String = synchronized(lock) {
         val arr = capsulesArray(context)
-        val out = JSONArray()
         var found: JSONObject? = null
         for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.optLong("token") == token) found = o else out.put(o)
+            val o = arr.optJSONObject(i)
+            if (o != null && o.optLong("token") == token) { found = o; break }
         }
         if (found == null) return@synchronized "这条已不存在"
         val db = openDb(context) ?: return@synchronized "打不开数据库"
         try {
-            if (found.optString("kind") == "task") {
-                val tid = found.optInt("targetId")
-                val cv = ContentValues(); cv.put("deletedAtMs", System.currentTimeMillis())
-                db.update("tasks", cv, "id=?", arrayOf(tid.toString()))
-                logHistory(db, "删除(进回收站)", "移除闪念「${found.optString("clean")}」（任务 #$tid）")
-                cancelNativeAlarm(context, tid)
-                saveCapsules(context, out)
-                sendChangedBroadcast(context)
-                "已删除该任务（进回收站，可恢复）"
-            } else {
-                removeSub(db, found.optInt("targetId"), found.optString("subText"))
-                logHistory(db, "撤销闪念归位", "移除子任务「${found.optString("subText")}」")
-                saveCapsules(context, out)
-                sendChangedBroadcast(context)
-                "已移除这条子任务归位"
+            val undoArr = found.optJSONArray("undo") ?: JSONArray()
+            if (found.optBoolean("moved", false) && undoArr.length() > 0) {
+                val snap = undoArr.getJSONObject(undoArr.length() - 1)
+                undoArr.remove(undoArr.length() - 1)
+                // 撤掉当前位置产物，恢复快照位置
+                removeAtPosition(context, db, found, false)
+                restoreFromSnapshot(db, snap)
+                found.put("kind", snap.optString("kind"))
+                found.put("targetId", snap.optInt("targetId"))
+                found.put("subText", snap.optString("subText"))
+                found.put("tag", snap.optString("tag"))
+                found.put("color", snap.optInt("color"))
+                found.put("catId", snap.optInt("catId"))
+                found.put("dueMs", snap.optLong("dueMs"))
+                found.put("undo", undoArr)
+                if (undoArr.length() == 0) found.put("moved", false)
+                // 若恢复的任务有提醒时间，重新排原生闹钟
+                if (snap.optString("kind") == "task" && snap.optLong("dueMs") > System.currentTimeMillis()) {
+                    val tid = snap.optInt("targetId")
+                    val due = snap.optLong("dueMs")
+                    addNativeAlarmId(context, tid)
+                    scheduleNativeAlarm(context, tid, due, 0)
+                    pref(context).edit().putLong("alarm_ms_$tid", due).apply()
+                }
+                logHistory(db, "撤销改归位", "回到「${found.optString("tag")}」")
+                saveCapsules(context, arr)
+                notifyDataChanged(context)
+                return@synchronized "已撤回改动，回到「${found.optString("tag")}」"
             }
+
+            // 最初归位的撤销：task 进回收站，sub 移除，note 删除段落；并从胶囊列表去掉
+            removeAtPosition(context, db, found, true)
+            val clean = found.optString("text")
+            if (found.optString("kind") == "note") {
+                logHistory(db, "撤销闪念归位", "从笔记库撤回「$clean」")
+            } else {
+                logHistory(db, "撤销闪念归位", "撤回闪念「$clean」")
+            }
+            val out = JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optLong("token") != token) out.put(o)
+            }
+            saveCapsules(context, out)
+            notifyDataChanged(context)
+            "已撤销归位（新建任务已进回收站可找回）"
         } catch (e: Exception) {
-            "删除失败：${e.message}"
+            "撤销失败：${e.message}"
         } finally { try { db.close() } catch (_: Exception) {} }
+    }
+
+    private fun dismissFlutterNotifications(context: Context, taskId: Int) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(taskId)
+            nm.cancel(50000000 + taskId)
+            nm.cancel(70000000 + taskId)
+            for (k in 1..5) nm.cancel(90000000 + taskId * 10 + k)
+            nm.cancel(91000000 + taskId)
+        } catch (_: Exception) {}
+    }
+
+    // 通知 Flutter 数据已变：写 flutter.native_rev 供 App 前台 5 秒内自动重读，同时发服务广播与刷小组件
+    private fun notifyDataChanged(context: Context) {
+        try {
+            val fp = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val cur = fp.getLong("flutter.native_rev", 0L)
+            fp.edit().putLong("flutter.native_rev", cur + 1).commit()
+        } catch (_: Exception) {}
+        try { HuixiangWidgetProvider.refreshAll(context) } catch (_: Exception) {}
+        sendChangedBroadcast(context)
     }
 
     fun sendChangedBroadcast(context: Context) {
@@ -464,7 +827,102 @@ object FlashStore {
         } catch (_: Exception) {}
     }
 
-    // ---------------- 原生精确闹钟（给侧边栏录的「带时间闪念」用，避免依赖 App 打开） ----------------
+    // ---------------- 三合一桌面小组件：今日待办与打勾 ----------------
+    fun queryTodayTasks(context: Context): List<HashMap<String, Any?>> {
+        val list = ArrayList<HashMap<String, Any?>>()
+        synchronized(lock) {
+            val db = openDb(context) ?: return list
+            try {
+                val cal = Calendar.getInstance()
+                cal.set(Calendar.HOUR_OF_DAY, 23); cal.set(Calendar.MINUTE, 59); cal.set(Calendar.SECOND, 59); cal.set(Calendar.MILLISECOND, 999)
+                val todayEnd = cal.timeInMillis
+                val catNames = HashMap<Int, String>()
+                for (c in catListInner(db)) catNames[c.first] = c.second
+                val sql = "SELECT id, title, catId, color, dueMs, priority, subs FROM tasks " +
+                    "WHERE deletedAtMs IS NULL AND done=0 AND dueMs IS NOT NULL AND dueMs < ? " +
+                    "ORDER BY dueMs ASC, priority DESC, id ASC LIMIT 60"
+                db.rawQuery(sql, arrayOf(todayEnd.toString())).use { c ->
+                    while (c.moveToNext()) {
+                        val subsStr = c.getString(6) ?: "[]"
+                        var subDone = 0; var subTotal = 0
+                        try {
+                            val arr = JSONArray(subsStr)
+                            subTotal = arr.length()
+                            for (i in 0 until subTotal) {
+                                if (arr.optJSONObject(i)?.optBoolean("d", false) == true) subDone++
+                            }
+                        } catch (_: Exception) {}
+                        val catId = c.getInt(2)
+                        val hm = hashMapOf<String, Any?>(
+                            "id" to c.getInt(0),
+                            "title" to stripVoiceTag(c.getString(1) ?: ""),
+                            "catId" to catId,
+                            "catName" to (if (catId == 0) "未分类" else (catNames[catId] ?: "未分类")),
+                            "color" to c.getInt(3),
+                            "dueMs" to c.getLong(4),
+                            "priority" to c.getInt(5),
+                            "subInfo" to (if (subTotal > 0) "子项 $subDone/$subTotal" else "")
+                        )
+                        list.add(hm)
+                    }
+                }
+            } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
+        }
+        return list
+    }
+
+    fun completeTaskFromWidget(context: Context, taskId: Int): Boolean = synchronized(lock) {
+        val db = openDb(context) ?: return false
+        try {
+            var title = ""; var note = ""; var catId = 0; var priority = 1; var dueMs: Long? = null; var repeat = "none"
+            var color = 0; var subs = "[]"; var done = 0
+            db.rawQuery("SELECT title, note, catId, priority, dueMs, repeat, done, color, subs FROM tasks WHERE id=? AND deletedAtMs IS NULL", arrayOf(taskId.toString())).use { c ->
+                if (!c.moveToFirst()) return@synchronized false
+                title = c.getString(0) ?: ""; note = c.getString(1) ?: ""; catId = c.getInt(2)
+                priority = c.getInt(3); dueMs = if (c.isNull(4)) null else c.getLong(4)
+                repeat = c.getString(5) ?: "none"; done = c.getInt(6); color = c.getInt(7); subs = c.getString(8) ?: "[]"
+            }
+            if (done == 1) return@synchronized true
+            val now = System.currentTimeMillis()
+            // 与 Flutter toggleDone 一致：重复任务生成下一次，旧任务 repeat 置 none 且 dueMs 置 null
+            if (repeat != "none" && dueMs != null) {
+                val cal = Calendar.getInstance(); cal.timeInMillis = dueMs!!
+                when (repeat) {
+                    "daily" -> cal.add(Calendar.DAY_OF_MONTH, 1)
+                    "weekly" -> cal.add(Calendar.DAY_OF_MONTH, 7)
+                    "monthly" -> cal.add(Calendar.MONTH, 1)
+                }
+                val ntCv = ContentValues()
+                ntCv.put("title", title); ntCv.put("note", note); ntCv.put("catId", catId); ntCv.put("priority", priority)
+                ntCv.put("dueMs", cal.timeInMillis); ntCv.put("repeat", repeat); ntCv.put("done", 0)
+                ntCv.put("subs", subs); ntCv.put("color", color)
+                db.insert("tasks", null, ntCv)
+            }
+            val cv = ContentValues()
+            cv.put("done", 1); cv.put("doneAtMs", now)
+            if (repeat != "none") { cv.put("repeat", "none"); cv.putNull("dueMs") }
+            db.update("tasks", cv, "id=?", arrayOf(taskId.toString()))
+            logHistory(db, "完成", "「$title」（桌面小组件）")
+            cancelNativeAlarm(context, taskId)
+            dismissFlutterNotifications(context, taskId)
+            notifyDataChanged(context)
+            true
+        } catch (_: Exception) { false } finally { try { db.close() } catch (_: Exception) {} }
+    }
+
+    fun uncompleteTaskFromWidget(context: Context, taskId: Int): Boolean = synchronized(lock) {
+        val db = openDb(context) ?: return false
+        try {
+            val cv = ContentValues()
+            cv.put("done", 0); cv.putNull("doneAtMs")
+            db.update("tasks", cv, "id=?", arrayOf(taskId.toString()))
+            logHistory(db, "取消完成", "撤销桌面打勾 #$taskId")
+            notifyDataChanged(context)
+            true
+        } catch (_: Exception) { false } finally { try { db.close() } catch (_: Exception) {} }
+    }
+
+    // ---------------- 原生精确闹钟 ----------------
     private fun alarmPI(context: Context, taskId: Int, repeatSlot: Boolean = false): PendingIntent {
         val req = if (repeatSlot) 2000000 + taskId else taskId
         val intent = Intent(context, FlashAlarmReceiver::class.java)
@@ -546,12 +1004,12 @@ object FlashStore {
         cancelNativeAlarmOnly(context, taskId)
         removeNativeAlarmId(context, taskId)
         try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(91000000 + taskId)
         } catch (_: Exception) {}
     }
 
-    // Dart rescheduleAll 时调用：同步原生管理闹钟的时间/删除已完成或已删任务，返回原生管理的 taskId 列表（Dart 不再重复排程）
+    // Dart rescheduleAll 时调用：同步原生管理闹钟并返回原生管理的 taskId 列表（Dart 跳过防双响）
     fun syncNativeAlarms(context: Context, rawList: List<Any>): List<Int> = synchronized(lock) {
         val now = System.currentTimeMillis()
         val p = pref(context)
@@ -579,7 +1037,7 @@ object FlashStore {
             if (dbDue == null) {
                 cancelNativeAlarmOnly(context, id)
                 try {
-                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.cancel(91000000 + id)
                 } catch (_: Exception) {}
                 managed.remove(s)

@@ -57,3 +57,18 @@ Future<Set<int>> syncNativeAlarms(List<Map<String, dynamic>> tasks) async {
 Future<void> cancelNativeAlarm(int taskId) async {
   try { await _ch.invokeMethod('cancelNativeAlarm', {'id': taskId}); } catch (_) {}
 }
+
+// 重启侧边栏把手（清残留窗口、重启服务）
+Future<bool> restartOverlayService() async {
+  try { await _ch.invokeMethod('restartSidebar'); return true; }
+  catch (_) { return false; }
+}
+
+// 消费小组件传来的「要打开的任务 id」（读取后清空）
+Future<int?> consumePendingOpenTask() async {
+  try {
+    final r = await _ch.invokeMethod<dynamic>('consumePendingOpenTask');
+    if (r is num) return r.toInt();
+  } catch (_) {}
+  return null;
+}

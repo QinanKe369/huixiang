@@ -27,6 +27,7 @@ class _TodayPageState extends State<TodayPage> {
   int viewMode = 0; // 0 今天 1 未来7天
   final flashCtrl = TextEditingController();
   bool flashBusy = false;
+  bool flashToNote = false;
   @override
   void dispose() { flashCtrl.dispose(); super.dispose(); }
   @override
@@ -61,10 +62,44 @@ class _TodayPageState extends State<TodayPage> {
     }
   }
   Future<void> _runFlash() async {
-    final txt = flashCtrl.text.trim();
+    var txt = flashCtrl.text.trim();
     if (txt.isEmpty || flashBusy) return;
     setState(() => flashBusy = true);
     try {
+      // 「笔记：」开头强制进笔记库，与原生侧边栏规则一致
+      var toNote = flashToNote;
+      if (txt.startsWith('笔记：') || txt.startsWith('笔记:') || txt.startsWith('#笔记')) {
+        toNote = true;
+        txt = txt.replaceFirst(RegExp(r'^(笔记：|笔记:|#笔记)\s*'), '').trim();
+      }
+      if (toNote) {
+        if (txt.isEmpty) throw Exception('笔记内容为空');
+        final gs = await DB.groups();
+        int gid;
+        String gname = '闪念笔记';
+        NoteGroup? found;
+        for (final g in gs) { if (g.name == '闪念笔记') found = g; }
+        if (found != null) { gid = found.id!; } else { gid = await DB.addGroup('闪念笔记'); }
+        final docs = (await DB.allChunks()).map((c) => c['docId'] as int).toList();
+        final docId = docs.isNotEmpty ? docs.first : await DB.addDoc('闪念速记');
+        final chunkId = await DB.addChunk(NoteChunk(docId: docId, groupId: gid, text: txt, ord: DateTime.now().millisecondsSinceEpoch % 100000));
+        await DB.logHistory('闪念入笔记', '「$txt」→ 笔记库「$gname」');
+        flashCtrl.clear();
+        _load();
+        widget.onChanged();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('已存进笔记库「$gname」'),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(label: '撤销', onPressed: () async {
+            await DB.delChunk(chunkId);
+            await DB.logHistory('撤销闪念归位', '从笔记库撤回「$txt」');
+            _load();
+            widget.onChanged();
+          }),
+        ));
+        return;
+      }
       final r = await placeFlash(txt);
       flashCtrl.clear();
       _load();
@@ -164,25 +199,30 @@ class _TodayPageState extends State<TodayPage> {
             Row(children: [
               Icon(Icons.bolt, size: 18, color: Util.gold(context)),
               const SizedBox(width: 4),
-              Text('闪念速记 · 自动归位', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Util.ink(context))),
+              Expanded(child: Text('闪念速记', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Util.ink(context)))),
+              ChoiceChip(label: const Text('自动归位', style: TextStyle(fontSize: 10)), selected: !flashToNote,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => setState(() => flashToNote = false)),
+              const SizedBox(width: 4),
+              ChoiceChip(label: const Text('进笔记库', style: TextStyle(fontSize: 10)), selected: flashToNote,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => setState(() => flashToNote = true)),
             ]),
             const SizedBox(height: 6),
             Row(children: [
               Expanded(child: TextField(
                 controller: flashCtrl, minLines: 1, maxLines: 2,
                 decoration: const InputDecoration(
-                  isDense: true, hintText: '随手写一句，自动挂到相关任务或分类…',
+                  isDense: true, hintText: flashToNote ? '写进笔记库「闪念笔记」…' : '随手写一句，自动挂任务或分类…',
                   border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 9)),
                 onSubmitted: (_) => _runFlash(),
               )),
               const SizedBox(width: 8),
               FilledButton(
                 onPressed: flashBusy ? null : _runFlash,
-                child: Text(flashBusy ? '归位中' : '归位'),
+                child: Text(flashBusy ? '处理中' : (flashToNote ? '存笔记' : '归位')),
               ),
             ]),
             Padding(padding: const EdgeInsets.only(top: 4),
-              child: Text('相关的话会挂到现有任务子项下，其余按意思放进对应分类；去「设置 → 闪念胶囊」可开屏幕侧边把手，不开 App 也能记。',
+              child: Text(flashToNote ? '直接存进笔记库分组，不建任务；分组页右上角「写一段」也能直接手写笔记。' : '相关的话挂任务子项，其余进对应分类，拿不准进未分类（开头写「笔记：」可直接入笔记库）；侧边把手与三合一桌面小组件也能速记。',
                   style: TextStyle(fontSize: 10, color: Util.ink2(context)))),
           ],
         )),
@@ -646,6 +686,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool strongAlert = true;
   bool previewing = false;
   bool ovCanDraw = false, ovRunning = false, ovEnabled = false, ovHandle = true, ovQuickBar = true, ovAutoClose = false, ovMic = false;
+  int ovMaxRecMin = 5;
   int ovSide = 0;
   double ovAlpha = 0.86;
   final aiBase = TextEditingController();
@@ -700,6 +741,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ovHandle = s['handleEnabled'] != false;
       ovQuickBar = s['quickBarEnabled'] != false;
       ovAutoClose = s['autoClose'] == true;
+      ovMaxRecMin = (s['maxRecMin'] as num?)?.toInt() ?? 5;
       ovMic = s['micGranted'] == true;
       ovSide = (s['side'] as num?)?.toInt() ?? 0;
       ovAlpha = (s['alpha'] as num?)?.toDouble() ?? 0.86;
@@ -716,20 +758,22 @@ class _SettingsPageState extends State<SettingsPage> {
     showDialog(context: context, builder: (_) => AlertDialog(
       title: const Text('闪念胶囊怎么用 & 华为保活'),
       content: SingleChildScrollView(child: Text(
-        '【日常用法】\n'
-        '1. 开好后屏幕侧边会出现紫色小胶囊「闪记」（可按住上下拖到顺手位置）。\n'
-        '2. 在别的 App 里想起什么，点一下它 → 弹出录入框 → 打字或点「语音」说话 → 点「存」（或键盘发送）。\n'
-        '3. 它自动归位：像某条已有任务就挂它的子任务；像某分类就进该分类；拿不准进「未分类」，绝不乱塞每日定课。带「晚上10点…」等时间的会建成带原生闹钟的提醒任务。\n'
-        '4. 下面的小胶囊点「改归位」能手动换分类，点「撤销」能撤回这次归位（新建任务进回收站可恢复）。\n'
-        '5. 点面板外任意地方或「收起」关闭面板；默认连续记不收起，可在设置改成自动收起。\n\n'
+        '【侧边面板】\n'
+        '1. 点屏幕边缘紫色「闪记」胶囊打开速记面板，再点一下（或点「收起」、点面板外空白、按手机返回键）都能关闭。把手始终留在屏幕边缘不会消失。\n'
+        '2. 按住把手能上下拖到顺手位置；按住面板顶部「闪念胶囊」横栏能上下移动面板位置。\n'
+        '3. 打字变文字：点输入框后用你自己输入法键盘上的话筒键，最稳。\n'
+        '4. 「● 录音」是录声音原声（不做语音转文字），点巨大的「■ 停止」结束，录完出现在下方小胶囊里，点「▶ 试听」就能播放；录音默认进未分类，可点「改归位」挪走。\n'
+        '5. 去向切换：「自动归位」= 挂子任务/进分类/未分类（带时间建提醒）；「进笔记库」= 不管带不带时间都只存成笔记，不建任务。打字开头写「笔记：」也能直接进笔记库。\n'
+        '6. 小胶囊点「改归位」可换任务分类或笔记库分组；点「撤回改动」退回上一次位置，「撤销」撤回整条闪念（新建任务进回收站可找回）。\n'
+        '7. 说话变文字交给键盘话筒；「笔记：」前缀随时可用。\n\n'
+        '【三合一桌面小组件】\n'
+        '长按桌面 → 窗口小工具 → 添加「回响」（若桌面已有旧的每日一句卡片，先删掉旧的再加）。顶部点「写一句/速记」弹出输入窗可打字或录音；下方在「今日待办」和「每日一句」间切换；点圆圈打勾、右上角可撤销打勾。\n\n'
         '【通知栏双保险】\n'
-        '下拉通知栏找到「回响 · 闪念速记」→ 展开点「写一句」→ 直接打字发送，连面板都不用开；点通知正文可直接弹出录入面板。\n\n'
-        '【华为 Mate 30 必做保活（防把手消失）】\n'
-        '① 最近任务界面下拉卡片给「回响」加锁。\n'
-        '② 设置 → 应用和服务 → 应用启动管理 → 回响 → 关闭「自动管理」→ 自启动/关联启动/后台活动 全勾。\n'
-        '③ 电池优化里把回响设为「不允许 / 不优化」（下面按钮可直达）。\n'
-        '④ 万一哪天把手被系统清了：重开一次回响会自动恢复，通知栏速记条也可用。\n\n'
-        '【隐私】熄屏或锁屏时把手和面板都会自动隐藏，不弹窗、不在锁屏显示任何内容。',
+        '下拉通知栏找「回响 · 闪念速记」→ 展开点「写一句」直接打字发送（写「笔记：」进笔记库）。\n\n'
+        '【自救与华为保活】\n'
+        '若把手感觉异常，直接点本卡片下方「重启侧边栏把手」一键恢复，无需强行停止。\n'
+        '防系统清理：最近任务给回响卡片加锁；应用启动管理允许自启动/后台活动；电池优化设为不允许。\n\n'
+        '【隐私】熄屏或锁屏时把手和面板自动隐藏，锁屏绝不弹窗、不显示任务内容。',
         style: const TextStyle(fontSize: 12, height: 1.5))),
       actions: [
         TextButton(onPressed: () async { await openBatterySettings(); }, child: const Text('去电池设置')),
@@ -842,6 +886,28 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: const Text('默认关：方便一口气连记好几条；关闭时点面板外任意处也能收起', style: TextStyle(fontSize: 11)),
               value: ovAutoClose,
               onChanged: (v) => _applyOv({'autoClose': v}),
+            ),
+            const SizedBox(height: 6),
+            Text('单段录音最长时长（录满自动保存）', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+            Wrap(spacing: 6, children: [
+              for (final m in [1, 3, 5])
+                ChoiceChip(label: Text('$m 分钟', style: const TextStyle(fontSize: 11)), selected: ovMaxRecMin == m,
+                    visualDensity: VisualDensity.compact, onSelected: (_) => _applyOv({'maxRecMin': m})),
+            ]),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.restart_alt, size: 16),
+              label: const Text('重启侧边栏把手（卡住/异常时点这里自救）'),
+              onPressed: () async {
+                if (!ovCanDraw) { await openOverlaySettings(); return; }
+                await restartOverlayService();
+                await Future.delayed(const Duration(milliseconds: 900));
+                await _loadOv();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('侧边把手已重新拉起（已自动清理残留窗口）')));
+                }
+              },
             ),
             OutlinedButton.icon(
               icon: const Icon(Icons.bolt, size: 16),
@@ -1028,8 +1094,10 @@ class _SettingsPageState extends State<SettingsPage> {
               Row(children: [
                 Icon(Icons.widgets_outlined, size: 20, color: Util.purple(context)),
                 const SizedBox(width: 6),
-                Text('桌面小组件 · 每日一句', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Util.ink(context))),
+                Text('三合一桌面小组件（速记 + 今日待办 + 每日一句）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.ink(context))),
               ]),
+              Text('已合并为一个组件：顶部点「速记」弹窗速记，下方切换「今日待办 / 每日一句」。升级后请长按桌面删掉旧的每日一句卡片，到「窗口小工具」里重新添加一次「回响」。',
+                  style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.4)),
               const SizedBox(height: 8),
               Container(
                 padding: const EdgeInsets.all(10),

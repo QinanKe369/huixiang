@@ -7,6 +7,8 @@ import 'pages.dart';
 import 'dialogs.dart';
 import 'data.dart';
 import 'alert_page.dart';
+import 'sidebar.dart';
+import 'util.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -79,6 +81,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Timer? _tick;
   bool _alertOpen = false;
   final Set<String> _seenRoundKeys = {};
+  int _lastNativeRev = -1;
+  bool _sigBusy = false;
+  bool _detailOpening = false;
 
   @override
   void initState() {
@@ -86,7 +91,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     onForegroundResponse = _onNotifResponse;
     // 前台定时器：仅在使用手机/停留在 App 内时运行 → 到点直接弹全屏强提醒
-    _tick = Timer.periodic(const Duration(seconds: 5), (_) => _checkDueRounds());
+    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
+      _checkDueRounds();
+      _checkExternalSignals();
+    });
+    SharedPreferences.getInstance().then((p) { _lastNativeRev = p.getInt('native_rev') ?? 0; });
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkColdStartLaunch());
   }
 
@@ -96,6 +105,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       reload();
       _checkDueRounds();
+      _checkExternalSignals();
     }
   }
 
@@ -112,6 +122,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void reload() {
     rescheduleAll().catchError((_) {});
     if (mounted) setState(() => rev++);
+  }
+
+  // 检查侧边栏/通知栏/小组件的原生改动与「点桌面任务查看详情」请求
+  Future<void> _checkExternalSignals() async {
+    if (_sigBusy || !mounted) return;
+    _sigBusy = true;
+    try {
+      final p = await SharedPreferences.getInstance();
+      final r = p.getInt('native_rev') ?? 0;
+      if (_lastNativeRev >= 0 && r != _lastNativeRev) {
+        _lastNativeRev = r;
+        if (mounted) setState(() => rev++); // 原生写库已处理闹钟/取消闹钟，这里只刷新 UI 不重复重排
+      } else {
+        _lastNativeRev = r;
+      }
+      final tid = await consumePendingOpenTask();
+      if (tid != null && tid > 0 && mounted && !_detailOpening) {
+        final t = await _findTask(tid);
+        if (t != null && mounted) {
+          _detailOpening = true;
+          try { await openDetail(context, t, reload); }
+          finally { _detailOpening = false; }
+        }
+      }
+    } catch (_) {} finally { _sigBusy = false; }
   }
 
   Future<void> _checkColdStartLaunch() async {

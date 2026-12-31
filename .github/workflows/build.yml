@@ -72,6 +72,8 @@ jobs:
                   '</service>'
                   '<receiver android:name=".FlashQuickReceiver" android:exported="false" />'
                   '<receiver android:name=".FlashAlarmReceiver" android:exported="false" />'
+                  '<service android:name=".WidgetTasksService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />'
+                  '<activity android:name=".FlashQuickNoteActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:launchMode="singleTask" />'
                   '<receiver android:name=".FlashBootReceiver" android:exported="true">'
                   '<intent-filter>'
                   '<action android:name="android.intent.action.BOOT_COMPLETED" />'
@@ -143,52 +145,17 @@ jobs:
                   open(os.path.join(wdir, fn), 'w', encoding='utf-8').write(code)
                   print('copied native kt:', fn)
 
-          # 生成桌面小组件布局与资源
+          # 从仓库 android_native_res/ 拷贝三合一小组件布局/drawable/xml 资源
           res_dir = 'android/app/src/main/res'
-          os.makedirs(os.path.join(res_dir, 'layout'), exist_ok=True)
-          os.makedirs(os.path.join(res_dir, 'xml'), exist_ok=True)
-          os.makedirs(os.path.join(res_dir, 'drawable'), exist_ok=True)
-          open(os.path.join(res_dir, 'layout/hx_widget.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:background="@drawable/hx_widget_bg"
-              android:padding="14dp">
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:orientation="horizontal" android:gravity="center_vertical">
-                  <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:text="回响 · 每日一句" android:textSize="12sp" android:textStyle="bold" android:textColor="#5B4B8A" />
-                  <TextView android:id="@+id/hx_btn_next" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:background="@drawable/hx_pill" android:text="换一句" android:textSize="11sp"
-                      android:textColor="#5B4B8A" android:paddingLeft="10dp" android:paddingRight="10dp"
-                      android:paddingTop="3dp" android:paddingBottom="3dp" />
-              </LinearLayout>
-              <TextView android:id="@+id/hx_text" android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="8dp" android:textSize="15sp" android:textColor="#2E3A2E"
-                  android:maxLines="5" android:ellipsize="end" android:lineSpacingMultiplier="1.2" android:text="每日一句" />
-              <TextView android:id="@+id/hx_src" android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:layout_marginTop="6dp" android:textSize="10sp" android:textColor="#7A887A"
-                  android:maxLines="1" android:ellipsize="end" />
-          </LinearLayout>
-          ''')
-          open(os.path.join(res_dir, 'xml/hx_widget_info.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="260dp" android:minHeight="110dp"
-              android:updatePeriodMillis="1800000" android:initialLayout="@layout/hx_widget"
-              android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" />
-          ''')
-          open(os.path.join(res_dir, 'drawable/hx_widget_bg.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#EDF3EA" />
-              <corners android:radius="18dp" />
-          </shape>
-          ''')
-          open(os.path.join(res_dir, 'drawable/hx_pill.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#E4DEF5" />
-              <corners android:radius="12dp" />
-          </shape>
-          ''')
-          print('Widget provider + layouts generated')
+          import shutil as _shutil_res
+          for sub in ['layout', 'drawable', 'xml']:
+              src_sub = os.path.join('android_native_res', sub)
+              dst_sub = os.path.join(res_dir, sub)
+              os.makedirs(dst_sub, exist_ok=True)
+              for fn in os.listdir(src_sub):
+                  if fn.endswith('.xml'):
+                      _shutil_res.copy2(os.path.join(src_sub, fn), os.path.join(dst_sub, fn))
+                      print('copied widget res:', sub, fn)
           PY
           RES=android/app/src/main/res
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do

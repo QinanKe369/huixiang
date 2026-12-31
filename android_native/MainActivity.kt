@@ -24,6 +24,27 @@ class MainActivity : FlutterActivity() {
     private var vibrator: Vibrator? = null
     private var pendingAudioResult: MethodChannel.Result? = null
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureOpenTask(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOpenTask(intent)
+    }
+
+    private fun captureOpenTask(it: Intent?) {
+        try {
+            val tid = it?.getIntExtra("open_task_id", -1) ?: -1
+            if (tid > 0) {
+                getSharedPreferences("hx_widget_state", Context.MODE_PRIVATE)
+                    .edit().putInt("pending_open_task", tid).apply()
+            }
+        } catch (_: Exception) {}
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hx/alert").setMethodCallHandler { call, result ->
@@ -94,6 +115,7 @@ class MainActivity : FlutterActivity() {
                             "side" to p.getInt("side", 0),
                             "alpha" to p.getFloat("alpha", 0.86f).toDouble(),
                             "autoClose" to p.getBoolean("autoClose", false),
+                            "maxRecMin" to p.getInt("maxRecMin", 5),
                             "micGranted" to (if (Build.VERSION.SDK_INT >= 23)
                                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED else true)
                         )
@@ -109,6 +131,7 @@ class MainActivity : FlutterActivity() {
                         (args["side"] as? Number)?.let { ed.putInt("side", it.toInt()) }
                         (args["alpha"] as? Number)?.let { ed.putFloat("alpha", it.toFloat()) }
                         (args["autoClose"] as? Boolean)?.let { ed.putBoolean("autoClose", it) }
+                        (args["maxRecMin"] as? Number)?.let { ed.putInt("maxRecMin", it.toInt()) }
                         ed.commit()
                         val enabled = p.getBoolean("enabled", false)
                         if (enabled) {
@@ -131,6 +154,33 @@ class MainActivity : FlutterActivity() {
                         val id = (call.argument<Number>("id") ?: 0).toInt()
                         FlashStore.cancelNativeAlarm(this, id)
                         result.success(true)
+                    }
+                    "restartSidebar" -> {
+                        val ctx = applicationContext
+                        Thread {
+                            try {
+                                try { ctx.sendBroadcast(Intent("com.huixiang.huixiang.flash.STOP_ALL").setPackage(ctx.packageName)) } catch (_: Exception) {}
+                                try { ctx.stopService(Intent(ctx, FlashOverlayService::class.java)) } catch (_: Exception) {}
+                                try { VoiceRecorder.forceReset() } catch (_: Exception) {}
+                                Thread.sleep(600)
+                                val p = ctx.getSharedPreferences("hx_overlay", Context.MODE_PRIVATE)
+                                if (p.getBoolean("enabled", false) &&
+                                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx))) {
+                                    FlashOverlayService.launch(ctx, FlashOverlayService.ACTION_START)
+                                }
+                            } catch (_: Exception) {}
+                        }.start()
+                        result.success(true)
+                    }
+                    "consumePendingOpenTask" -> {
+                        try {
+                            val sp = getSharedPreferences("hx_widget_state", Context.MODE_PRIVATE)
+                            val id = sp.getInt("pending_open_task", -1)
+                            if (id > 0) {
+                                sp.edit().remove("pending_open_task").apply()
+                                result.success(id)
+                            } else result.success(null)
+                        } catch (_: Exception) { result.success(null) }
                     }
                     else -> result.notImplemented()
                 }

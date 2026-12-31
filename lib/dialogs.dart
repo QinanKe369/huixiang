@@ -250,6 +250,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   late Task t = widget.task;
   late final TextEditingController titleCtrl;
   late final TextEditingController noteCtrl;
+  String? _voiceTag;
   List<Cat> cats = [];
   List<int> pinned = [];
   String? echoLabel;
@@ -257,7 +258,14 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   void initState() {
     super.initState();
     titleCtrl = TextEditingController(text: widget.task.title);
-    noteCtrl = TextEditingController(text: widget.task.note);
+    final rawNote = widget.task.note;
+    final vm = RegExp(r'\[hxvoice:[^\]|]+\|\d+\]').firstMatch(rawNote);
+    if (vm != null) {
+      _voiceTag = vm.group(0);
+      noteCtrl = TextEditingController(text: rawNote.replaceFirst(vm.group(0)!, '').trim());
+    } else {
+      noteCtrl = TextEditingController(text: rawNote);
+    }
     _load();
   }
   Future<void> _load() async {
@@ -296,7 +304,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   }
   Future<void> _save() async {
     t.title = titleCtrl.text.trim().isEmpty ? t.title : titleCtrl.text.trim();
-    t.note = noteCtrl.text;
+    t.note = _voiceTag != null ? ('$_voiceTag\n${noteCtrl.text.trim()}') : noteCtrl.text;
     try {
       await DB.updateTask(t);
       if (!mounted) return;
@@ -334,6 +342,8 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             TextField(controller: titleCtrl, style: const TextStyle(fontSize: 16),
                 decoration: const InputDecoration(labelText: '标题')),
+            if (_voiceTag != null) Padding(padding: const EdgeInsets.only(top: 8),
+                child: VoiceNotePlayer(_voiceTag!)),
             TextField(controller: noteCtrl, maxLines: 3, minLines: 1,
                 decoration: const InputDecoration(labelText: '备注')),
             const SizedBox(height: 10),

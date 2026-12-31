@@ -142,35 +142,159 @@ Widget swipeBackground(BuildContext c, IconData icon, String label, Color color,
 Future<void> openDetail(BuildContext context, Task t, VoidCallback onChanged) =>
     showTaskDetail(context, t, onChanged);
 
+// ---- 闪念语音标记（与原生 FlashStore.voiceTagOf 格式一致：[hxvoice:路径|秒数]） ----
+final RegExp voiceTagReg = RegExp(r'\[hxvoice:([^\]|]+)\|(\d+)\]');
+
+String? voiceTagMatchOf(String s) => voiceTagReg.firstMatch(s)?.group(0);
+String? voicePathOf(String s) => voiceTagReg.firstMatch(s)?.group(1);
+int voiceDurOf(String s) => int.tryParse(voiceTagReg.firstMatch(s)?.group(2) ?? '') ?? 0;
+String stripVoiceTag(String s) => s.replaceAll(voiceTagReg, '').trim();
+
+// 语音播放小条（任务备注/笔记段落通用）
+class VoiceNotePlayer extends StatefulWidget {
+  final String tagRaw;
+  const VoiceNotePlayer(this.tagRaw, {super.key});
+  @override
+  State<VoiceNotePlayer> createState() => _VoiceNotePlayerState();
+}
+
+class _VoiceNotePlayerState extends State<VoiceNotePlayer> {
+  final AudioPlayer player = AudioPlayer();
+  bool playing = false;
+  late final String path = voicePathOf(widget.tagRaw) ?? '';
+  late final int sec = voiceDurOf(widget.tagRaw);
+
+  @override
+  void initState() {
+    super.initState();
+    player.onPlayerComplete.listen((_) { if (mounted) setState(() => playing = false); });
+  }
+
+  @override
+  void dispose() { player.dispose(); super.dispose(); }
+
+  Future<void> _toggle() async {
+    if (path.isEmpty) return;
+    if (playing) {
+      try { await player.stop(); } catch (_) {}
+      if (mounted) setState(() => playing = false);
+      return;
+    }
+    try {
+      await player.play(DeviceFileSource(path));
+      if (mounted) setState(() => playing = true);
+    } catch (e) {
+      if (mounted) {
+        setState(() => playing = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('音频播放失败：$e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE8F0F7), borderRadius: BorderRadius.circular(10)),
+      child: Row(children: [
+        const Icon(Icons.mic, size: 16, color: Color(0xFF2F6F8F)),
+        const SizedBox(width: 5),
+        Expanded(child: Text('语音原声（$sec 秒）', style: const TextStyle(fontSize: 12, color: Color(0xFF2F6F8F)))),
+        TextButton(
+          style: TextButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: const Color(0xFF2F6F8F)),
+          onPressed: _toggle,
+          child: Text(playing ? '■ 停止' : '▶ 播放', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+      ]),
+    );
+  }
+}
+
 Future<void> openGroup(BuildContext context, NoteGroup g, VoidCallback onChanged) async {
-  final chunks = (await DB.allChunks()).where((c) => c['groupId'] == g.id).toList();
+  Future<List<Map<String, Object?>>> loadItems() async =>
+      (await DB.allChunks()).where((c) => c['groupId'] == g.id).toList();
+  var items = await loadItems();
   if (!context.mounted) return;
+
+  Future<void> addHandNote(void Function(void Function()) setSb) async {
+    final ctrl = TextEditingController();
+    final txt = await showDialog<String>(context: context, builder: (dctx) => AlertDialog(
+      title: Text('写一段到「${g.name}」'),
+      content: TextField(controller: ctrl, autofocus: true, minLines: 3, maxLines: 7,
+          decoration: const InputDecoration(hintText: '输入笔记内容…')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('取消')),
+        FilledButton(onPressed: () => Navigator.pop(dctx, ctrl.text.trim()), child: const Text('保存')),
+      ]));
+    if (txt == null || txt.isEmpty) return;
+    try {
+      final docId = items.isNotEmpty ? (items.first['docId'] as int) : await DB.addDoc('手记笔记');
+      var maxOrd = 0;
+      for (final e in items) { final o = (e['ord'] as int?) ?? 0; if (o > maxOrd) maxOrd = o; }
+      await DB.addChunk(NoteChunk(docId: docId, groupId: g.id!, text: txt, ord: maxOrd + 1));
+      await DB.logHistory('手写笔记', '「${txt.length > 30 ? txt.substring(0, 30) : txt}」→ 笔记库「${g.name}」');
+      items = await loadItems();
+      setSb(() {});
+      onChanged();
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$e')));
+      }
+    }
+  }
+
   await showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) =>
-    SafeArea(child: SizedBox(height: 520, child: ListView(padding: const EdgeInsets.all(14), children: [
-      Text('「${g.name}」${chunks.length} 段', style: Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height: 8),
-      for (final c in chunks) Card(
-        margin: const EdgeInsets.only(bottom: 8),
-        child: Padding(padding: const EdgeInsets.all(12), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(c['text'] as String, style: const TextStyle(fontSize: 13, height: 1.5)),
-            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              TextButton(child: const Text('换分组'), onPressed: () async {
-                final gs = await DB.groups();
-                final sel = await showModalBottomSheet<int>(context: context, builder: (_) => SafeArea(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    for (final gg in gs) ListTile(title: Text('移到「${gg.name}」'),
-                        onTap: () => Navigator.pop(context, gg.id)),
-                  ])));
-                if (sel != null) { await DB.moveChunk(c['id'] as int, sel); Navigator.pop(context); onChanged(); }
-              }),
-              TextButton(child: Text('删除', style: TextStyle(color: Util.red(context))), onPressed: () async {
-                await DB.delChunk(c['id'] as int); Navigator.pop(context); onChanged();
-              }),
-            ]),
-          ]))),
-      if (chunks.isEmpty) Center(child: Text('这个分组还没有段落', style: TextStyle(color: Util.ink2(context)))),
-    ]))));
+    StatefulBuilder(builder: (ctx, setSb) => SafeArea(child: SizedBox(height: 540, child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(padding: const EdgeInsets.fromLTRB(14, 12, 8, 4), child: Row(children: [
+          Expanded(child: Text('「${g.name}」${items.length} 段', style: Theme.of(context).textTheme.titleMedium)),
+          TextButton.icon(
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('写一段', style: TextStyle(fontSize: 12)),
+            onPressed: () => addHandNote(setSb),
+          ),
+        ])),
+        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(14, 4, 14, 14), children: [
+          for (final c in items) Card(
+            margin: const EdgeInsets.only(bottom: 8),
+            child: Padding(padding: const EdgeInsets.all(12), child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (voiceTagMatchOf(c['text'] as String) != null)
+                  VoiceNotePlayer(voiceTagMatchOf(c['text'] as String)!),
+                if (stripVoiceTag(c['text'] as String).isNotEmpty)
+                  Text(stripVoiceTag(c['text'] as String), style: const TextStyle(fontSize: 13, height: 1.5)),
+                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  TextButton(child: const Text('换分组'), onPressed: () async {
+                    final gs = await DB.groups();
+                    if (!ctx.mounted) return;
+                    final sel = await showModalBottomSheet<int>(context: ctx, builder: (_) => SafeArea(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        for (final gg in gs) ListTile(title: Text('移到「${gg.name}」'),
+                            onTap: () => Navigator.pop(ctx, gg.id)),
+                      ])));
+                    if (sel != null) {
+                      await DB.moveChunk(c['id'] as int, sel);
+                      items = await loadItems();
+                      setSb(() {});
+                      onChanged();
+                    }
+                  }),
+                  TextButton(child: Text('删除', style: TextStyle(color: Util.red(context))), onPressed: () async {
+                    await DB.delChunk(c['id'] as int);
+                    items = await loadItems();
+                    setSb(() {});
+                    onChanged();
+                  }),
+                ]),
+              ]))),
+          if (items.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(24),
+            child: Text('这个分组还没有段落，点右上角「写一段」或从闪念归位进来',
+              style: TextStyle(color: Util.ink2(context))))),
+        ])),
+      ],
+    )))));
 }
 
 Future<void> openTrash(BuildContext context, VoidCallback onChanged) =>
