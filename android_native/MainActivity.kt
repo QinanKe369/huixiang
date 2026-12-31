@@ -23,10 +23,82 @@ class MainActivity : FlutterActivity() {
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private var pendingAudioResult: MethodChannel.Result? = null
+    private var hxChannel: MethodChannel? = null
+    private var taskVoiceChannel: MethodChannel? = null
+    private var taskVoiceMaxSec: Int = 300
+    private var taskVoiceStartMs: Long = 0L
+
+    private val taskVoiceListener = object : VoiceRecorder.Listener {
+        override fun onTick(sec: Int, maxSec: Int) {
+            try {
+                taskVoiceChannel?.invokeMethod("onTaskVoiceTick", hashMapOf("sec" to sec, "maxSec" to maxSec))
+            } catch (_: Exception) {}
+        }
+        override fun onStopped(filePath: String?, durationSec: Int, cancelled: Boolean, error: String?) {
+            val payload = hashMapOf<String, Any?>()
+            val ok = !cancelled && error == null && !filePath.isNullOrEmpty()
+            payload["ok"] = ok
+            payload["filePath"] = filePath ?: ""
+            payload["sec"] = maxOf(1, durationSec)
+            payload["cancelled"] = cancelled
+            payload["msg"] = error ?: (if (cancelled) "已丢弃这段录音" else "")
+            runOnUiThread {
+                try { taskVoiceChannel?.invokeMethod("onTaskVoiceStopped", payload) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private var homeVoiceExtraText: String = ""
+    private var homeVoiceForceNote: Boolean = false
+
+    private val homeVoiceListener = object : VoiceRecorder.Listener {
+        override fun onTick(sec: Int, maxSec: Int) {
+            try {
+                hxChannel?.invokeMethod("onHomeVoiceTick", mapOf("sec" to sec, "maxSec" to maxSec))
+            } catch (_: Exception) {}
+        }
+        override fun onStopped(filePath: String?, durationSec: Int, cancelled: Boolean, error: String?) {
+            Thread {
+                val payload = hashMapOf<String, Any?>()
+                when {
+                    cancelled -> {
+                        payload["ok"] = false
+                        payload["cancelled"] = true
+                        payload["msg"] = "已丢弃这段录音"
+                    }
+                    error != null || filePath.isNullOrEmpty() -> {
+                        payload["ok"] = false
+                        payload["cancelled"] = false
+                        payload["msg"] = error ?: "录音未保存"
+                    }
+                    else -> {
+                        val out = try {
+                            FlashStore.place(
+                                applicationContext,
+                                homeVoiceExtraText,
+                                forceNote = homeVoiceForceNote,
+                                audioPath = filePath,
+                                durationSec = maxOf(1, durationSec)
+                            )
+                        } catch (e: Exception) {
+                            FlashStore.PlaceOutcome(false, "语音入库异常：${e.message ?: "未知错误"}", "", 0)
+                        }
+                        payload["ok"] = out.ok
+                        payload["cancelled"] = false
+                        payload["msg"] = out.desc
+                    }
+                }
+                runOnUiThread {
+                    try { hxChannel?.invokeMethod("onHomeVoiceStopped", payload) } catch (_: Exception) {}
+                }
+            }.start()
+        }
+    }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         captureOpenTask(intent)
+        try { HuixiangWidgetProvider.refreshAll(this) } catch (_: Throwable) {}
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -47,7 +119,32 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hx/alert").setMethodCallHandler { call, result ->
+        taskVoiceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hx/task_voice")
+        taskVoiceChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startTaskVoice" -> {
+                    if (!VoiceRecorder.hasMicPermission(this)) {
+                        result.success(hashMapOf("ok" to false, "msg" to "麦克风权限未开启"))
+                    } else if (VoiceRecorder.isActive) {
+                        result.success(hashMapOf("ok" to false, "msg" to "已有一段录音正在进行，请先停止"))
+                    } else {
+                        val maxMin = getSharedPreferences("hx_overlay", Context.MODE_PRIVATE).getInt("maxRecMin", 5)
+                        taskVoiceStartMs = System.currentTimeMillis()
+                        val res = VoiceRecorder.start(this, maxMin * 60, taskVoiceListener)
+                        result.success(hashMapOf("ok" to res.first, "msg" to res.second))
+                    }
+                }
+                "stopTaskVoice" -> {
+                    val save = call.argument<Boolean>("save") ?: true
+                    if (VoiceRecorder.isActive) VoiceRecorder.stop(save)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hx/alert")
+        hxChannel = ch
+        ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "startAlert" -> {
@@ -102,6 +199,24 @@ class MainActivity : FlutterActivity() {
                         } else {
                             result.success(true)
                         }
+                    }
+                    "startHomeVoice" -> {
+                        if (!VoiceRecorder.hasMicPermission(this)) {
+                            result.success(hashMapOf("ok" to false, "msg" to "麦克风权限未开启"))
+                        } else if (VoiceRecorder.isActive) {
+                            result.success(hashMapOf("ok" to false, "msg" to "已有一段录音正在进行，请先停止"))
+                        } else {
+                            homeVoiceExtraText = call.argument<String>("text") ?: ""
+                            homeVoiceForceNote = call.argument<Boolean>("forceNote") ?: false
+                            val maxMin = getSharedPreferences("hx_overlay", Context.MODE_PRIVATE).getInt("maxRecMin", 5)
+                            val res = VoiceRecorder.start(this, maxMin * 60, homeVoiceListener)
+                            result.success(hashMapOf("ok" to res.first, "msg" to res.second))
+                        }
+                    }
+                    "stopHomeVoice" -> {
+                        val save = call.argument<Boolean>("save") ?: true
+                        if (VoiceRecorder.isActive) VoiceRecorder.stop(save)
+                        result.success(true)
                     }
                     "getOverlayState" -> {
                         val p = getSharedPreferences("hx_overlay", Context.MODE_PRIVATE)

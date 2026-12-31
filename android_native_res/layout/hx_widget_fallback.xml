@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hx_fallback_root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center"
+    android:background="@drawable/hx_widget_bg" android:padding="14dp">
+    <TextView android:id="@+id/hx_fallback_title"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:text="回响 · 点这里写一句速记"
+        android:textSize="14sp" android:textStyle="bold" android:textColor="#5B4B8A" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:gravity="center"
+        android:text="打开回响 App 后，小组件会自动刷新待办"
+        android:textSize="11sp" android:textColor="#6E7A70" />
+</LinearLayout>

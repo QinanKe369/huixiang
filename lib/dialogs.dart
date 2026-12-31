@@ -36,6 +36,8 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   int selCat = 0;
   int alertMode = 0; // 0 跟随分类 1 仅振动 2 响铃+振动
   int leadMin = 0; // 提前提醒分钟数，0 不提前
+  String? _voiceTag; // 录好的原声标记 [hxvoice:path|sec]
+  final _voiceBoxKey = GlobalKey<TaskVoiceRecorderBoxState>();
 
   @override
   void initState() {
@@ -93,29 +95,40 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
     if (saving) return;
     setState(() => saving = true);
     try {
+      // 若正在录音，先自动完成录音并拿到语音标记
+      final vTag = await _voiceBoxKey.currentState?.ensureStopped() ?? _voiceTag;
+      if (mounted) setState(() => _voiceTag = vTag);
       final newCat = selCat;
       if (aiDrafts.isNotEmpty) {
-        // 保存 AI 拆句草稿
-        for (final d in aiDrafts) {
+        // 保存 AI 拆句草稿（若有语音原声，附到第一条任务上）
+        for (var i = 0; i < aiDrafts.length; i++) {
+          final d = aiDrafts[i];
           final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
           await DB.addTask(Task(title: p.title, catId: newCat,
               priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
-              repeat: p.repeat, alertMode: alertMode, leadMin: leadMin));
+              repeat: p.repeat, alertMode: alertMode, leadMin: leadMin,
+              note: (i == 0 && vTag != null) ? vTag : ''));
         }
       } else {
         final tagMatches = RegExp(r'#([^\s#]+)').allMatches(ctrl.text).map((m) => m.group(1)!).toList();
         final cleanInput = ctrl.text.replaceAll(RegExp(r'#[^\s#]+'), '').trim();
         final p = parseQuick(cleanInput);
-        if (p.title.trim().isEmpty) {
+        final txtTitle = p.title.trim();
+        if (txtTitle.isEmpty && vTag == null) {
           setState(() => saving = false);
           ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('先写点什么，再点保存')));
+              const SnackBar(content: Text('先写点什么或录一段语音，再点保存')));
           return;
         }
+        final title = txtTitle.isNotEmpty ? txtTitle : '🎙 语音提醒';
+        final noteText = vTag != null
+            ? (cleanInput.isNotEmpty ? '$vTag\n$cleanInput' : vTag)
+            : '';
         await DB.addTask(Task(
-          title: p.title, catId: newCat, priority: p.priority,
+          title: title, catId: newCat, priority: p.priority,
           dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
           alertMode: alertMode, leadMin: leadMin, tags: tagMatches,
+          note: noteText,
         ));
       }
       widget.onChanged(); // 先通知首页刷新（此刻已写库）
@@ -154,7 +167,13 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
                 for (final c in parsed!.chips) Chip(label: Text(c, style: const TextStyle(fontSize: 11)),
                     visualDensity: VisualDensity.compact),
               ])),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
+            TaskVoiceRecorderBox(
+              key: _voiceBoxKey,
+              initialTag: _voiceTag,
+              onChanged: (t) => setState(() => _voiceTag = t),
+            ),
+            const SizedBox(height: 8),
             // 分类选择：让用户明确知道这条会存进哪个分类
             Row(children: [
               Text('分类：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
@@ -260,6 +279,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   late final TextEditingController noteCtrl;
   late final TextEditingController tagsCtrl;
   String? _voiceTag;
+  final _detailVoiceKey = GlobalKey<TaskVoiceRecorderBoxState>();
   List<Cat> cats = [];
   List<int> pinned = [];
   String? echoLabel;
@@ -313,8 +333,9 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
     }
   }
   Future<void> _save() async {
-    t.title = titleCtrl.text.trim().isEmpty ? t.title : titleCtrl.text.trim();
-    t.note = _voiceTag != null ? ('$_voiceTag\n${noteCtrl.text.trim()}') : noteCtrl.text;
+    final vTag = await _detailVoiceKey.currentState?.ensureStopped() ?? _voiceTag;
+    t.title = titleCtrl.text.trim().isEmpty ? (vTag != null ? '🎙 语音提醒' : t.title) : titleCtrl.text.trim();
+    t.note = vTag != null ? ('$vTag\n${noteCtrl.text.trim()}') : noteCtrl.text;
     t.tags = tagsCtrl.text.split(RegExp(r'[,，、\s]+')).map((e) => e.trim().replaceFirst('#', '')).where((e) => e.isNotEmpty).toSet().toList();
     try {
       await DB.updateTask(t);
@@ -353,8 +374,14 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             TextField(controller: titleCtrl, style: const TextStyle(fontSize: 16),
                 decoration: const InputDecoration(labelText: '标题')),
-            if (_voiceTag != null) Padding(padding: const EdgeInsets.only(top: 8),
-                child: VoiceNotePlayer(_voiceTag!)),
+            Padding(padding: const EdgeInsets.only(top: 8),
+              child: TaskVoiceRecorderBox(
+                key: _detailVoiceKey,
+                initialTag: _voiceTag,
+                label: _voiceTag != null ? '重录语音备注' : '给这条待办录一段语音备注',
+                onChanged: (t) => setState(() => _voiceTag = t),
+              ),
+            ),
             TextField(controller: noteCtrl, maxLines: 3, minLines: 1,
                 decoration: const InputDecoration(labelText: '备注')),
             const SizedBox(height: 10),
@@ -530,18 +557,37 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                 }),
             // 回响绑定
             const Divider(height: 20),
-            Text('回响绑定（到点提醒时弹你笔记里的原话）',
+            Text('回响绑定（1~6 顺位：第 1 句最重磅先看，越靠前越重要）',
                 style: TextStyle(fontSize: 12, color: Util.ink2(context))),
-            for (final cid in pinned) FutureBuilder<String>(
-              future: DB.chunkText(cid),
-              builder: (context, snap) => ListTile(dense: true,
-                leading: Icon(Icons.format_quote, size: 16, color: Util.red(context)),
-                title: Text(snap.data ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
-                trailing: IconButton(icon: const Icon(Icons.close, size: 16),
-                    onPressed: () async {
-                      await DB.unpinChunk(t.id!, cid); _load();
-                    })),
-            ),
+            for (var pi = 0; pi < pinned.length; pi++)
+              FutureBuilder<String>(
+                future: DB.chunkText(pinned[pi]),
+                builder: (context, snap) {
+                  final cid = pinned[pi];
+                  return ListTile(
+                    dense: true,
+                    leading: CircleAvatar(radius: 11, backgroundColor: pi == 0 ? Util.purple(context) : Util.ink2(context),
+                        child: Text('${pi + 1}', style: const TextStyle(fontSize: 10, color: Colors.white))),
+                    title: Text(snap.data ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.arrow_upward, size: 17),
+                          onPressed: pi == 0 ? null : () async {
+                            final np = List<int>.of(pinned);
+                            final tmp = np[pi - 1]; np[pi - 1] = np[pi]; np[pi] = tmp;
+                            await DB.reorderPins(t.id!, np); _load();
+                          }),
+                      IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.arrow_downward, size: 17),
+                          onPressed: pi >= pinned.length - 1 ? null : () async {
+                            final np = List<int>.of(pinned);
+                            final tmp = np[pi]; np[pi] = np[pi + 1]; np[pi + 1] = tmp;
+                            await DB.reorderPins(t.id!, np); _load();
+                          }),
+                      IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.close, size: 16),
+                          onPressed: () async { await DB.unpinChunk(t.id!, cid); _load(); }),
+                    ]),
+                  );
+                },
+              ),
             TextButton.icon(icon: const Icon(Icons.link, size: 16),
                 label: const Text('绑定笔记原话'), onPressed: _bindEcho),
             const SizedBox(height: 8),

@@ -1,7 +1,7 @@
 name: huixiang
 description: 回响 - 待办提醒与个人笔记回响（本地优先）
 publish_to: 'none'
-version: 1.0.0+10
+version: 1.0.1+11
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -24,9 +24,12 @@ dependencies:
   http: ^1.2.0
   intl: ^0.19.0
   fast_gbk: ^1.0.0
+  webview_flutter: 4.8.0
 
 dev_dependencies:
   flutter_lints: ^4.0.0
+  flutter_test:
+    sdk: flutter
 
 flutter:
   uses-material-design: true

@@ -1,4 +1,5 @@
 // util.dart —— 通用小工具
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
@@ -10,6 +11,7 @@ import 'data.dart';
 import 'notif.dart';
 import 'dialogs.dart';
 import 'pages.dart';
+import 'notes_ui.dart';
 
 // 把选中的音频复制进 App 专属目录（App 卸载前一直在，系统播提醒音时可读）
 Future<String?> stashAudio(String? pickedPath) async {
@@ -211,89 +213,8 @@ class _VoiceNotePlayerState extends State<VoiceNotePlayer> {
 }
 
 Future<void> openGroup(BuildContext context, NoteGroup g, VoidCallback onChanged) async {
-  Future<List<Map<String, Object?>>> loadItems() async =>
-      (await DB.allChunks()).where((c) => c['groupId'] == g.id).toList();
-  var items = await loadItems();
-  if (!context.mounted) return;
-
-  Future<void> addHandNote(void Function(void Function()) setSb) async {
-    final ctrl = TextEditingController();
-    final txt = await showDialog<String>(context: context, builder: (dctx) => AlertDialog(
-      title: Text('写一段到「${g.name}」'),
-      content: TextField(controller: ctrl, autofocus: true, minLines: 3, maxLines: 7,
-          decoration: const InputDecoration(hintText: '输入笔记内容…')),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('取消')),
-        FilledButton(onPressed: () => Navigator.pop(dctx, ctrl.text.trim()), child: const Text('保存')),
-      ]));
-    if (txt == null || txt.isEmpty) return;
-    try {
-      final docId = items.isNotEmpty ? (items.first['docId'] as int) : await DB.addDoc('手记笔记');
-      var maxOrd = 0;
-      for (final e in items) { final o = (e['ord'] as int?) ?? 0; if (o > maxOrd) maxOrd = o; }
-      await DB.addChunk(NoteChunk(docId: docId, groupId: g.id!, text: txt, ord: maxOrd + 1));
-      await DB.logHistory('手写笔记', '「${txt.length > 30 ? txt.substring(0, 30) : txt}」→ 笔记库「${g.name}」');
-      items = await loadItems();
-      setSb(() {});
-      onChanged();
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$e')));
-      }
-    }
-  }
-
-  await showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) =>
-    StatefulBuilder(builder: (ctx, setSb) => SafeArea(child: SizedBox(height: 540, child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(padding: const EdgeInsets.fromLTRB(14, 12, 8, 4), child: Row(children: [
-          Expanded(child: Text('「${g.name}」${items.length} 段', style: Theme.of(context).textTheme.titleMedium)),
-          TextButton.icon(
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('写一段', style: TextStyle(fontSize: 12)),
-            onPressed: () => addHandNote(setSb),
-          ),
-        ])),
-        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(14, 4, 14, 14), children: [
-          for (final c in items) Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: Padding(padding: const EdgeInsets.all(12), child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start, children: [
-                if (voiceTagMatchOf(c['text'] as String) != null)
-                  VoiceNotePlayer(voiceTagMatchOf(c['text'] as String)!),
-                if (stripVoiceTag(c['text'] as String).isNotEmpty)
-                  Text(stripVoiceTag(c['text'] as String), style: const TextStyle(fontSize: 13, height: 1.5)),
-                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                  TextButton(child: const Text('换分组'), onPressed: () async {
-                    final gs = await DB.groups();
-                    if (!ctx.mounted) return;
-                    final sel = await showModalBottomSheet<int>(context: ctx, builder: (_) => SafeArea(
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        for (final gg in gs) ListTile(title: Text('移到「${gg.name}」'),
-                            onTap: () => Navigator.pop(ctx, gg.id)),
-                      ])));
-                    if (sel != null) {
-                      await DB.moveChunk(c['id'] as int, sel);
-                      items = await loadItems();
-                      setSb(() {});
-                      onChanged();
-                    }
-                  }),
-                  TextButton(child: Text('删除', style: TextStyle(color: Util.red(context))), onPressed: () async {
-                    await DB.delChunk(c['id'] as int);
-                    items = await loadItems();
-                    setSb(() {});
-                    onChanged();
-                  }),
-                ]),
-              ]))),
-          if (items.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(24),
-            child: Text('这个分组还没有段落，点右上角「写一段」或从闪念归位进来',
-              style: TextStyle(color: Util.ink2(context))))),
-        ])),
-      ],
-    )))));
+  await Navigator.push(context, MaterialPageRoute(builder: (_) => GroupNotesPage(group: g)));
+  onChanged();
 }
 
 Future<void> openTrash(BuildContext context, VoidCallback onChanged) =>
@@ -417,5 +338,226 @@ class _CategoryOrderPageState extends State<CategoryOrderPage> {
         onReorder: _onReorder,
       ),
     );
+  }
+}
+
+// ---- 任务/待办专用语音原声录制组件（独立 hx/task_voice 通道，与主页闪念录音通道隔离） ----
+final MethodChannel taskVoiceChannel = const MethodChannel('hx/task_voice');
+final MethodChannel hxAlertVoiceChannel = const MethodChannel('hx/alert');
+
+TaskVoiceRecorderBoxState? _activeTaskVoiceBox;
+bool _taskVoiceHandlerBound = false;
+
+void _ensureTaskVoiceHandler() {
+  if (_taskVoiceHandlerBound) return;
+  _taskVoiceHandlerBound = true;
+  taskVoiceChannel.setMethodCallHandler((call) async {
+    final st = _activeTaskVoiceBox;
+    if (st == null) return null;
+    await st._onVoiceEvent(call);
+    return null;
+  });
+}
+
+class TaskVoiceRecorderBox extends StatefulWidget {
+  final String? initialTag;
+  final ValueChanged<String?>? onChanged;
+  final String label;
+  const TaskVoiceRecorderBox({super.key, this.initialTag, this.onChanged, this.label = '录语音提醒（直接说话，不用打字）'});
+
+  @override
+  State<TaskVoiceRecorderBox> createState() => TaskVoiceRecorderBoxState();
+}
+
+class TaskVoiceRecorderBoxState extends State<TaskVoiceRecorderBox> {
+  String? _tag;
+  bool rec = false;
+  int sec = 0;
+  bool busy = false;
+  Completer<void>? _stopCompleter;
+
+  @override
+  void initState() {
+    super.initState();
+    _tag = widget.initialTag;
+    _ensureTaskVoiceHandler();
+  }
+
+  @override
+  void dispose() {
+    if (_activeTaskVoiceBox == this) {
+      _activeTaskVoiceBox = null;
+      if (rec) {
+        taskVoiceChannel.invokeMethod('stopTaskVoice', {'save': true}).catchError((_) {});
+      }
+    }
+    super.dispose();
+  }
+
+  String? get voiceTag => _tag;
+
+  Future<void> _onVoiceEvent(MethodCall call) async {
+    if (call.method == 'onTaskVoiceTick') {
+      final m = call.arguments as Map?;
+      final s = (m?['sec'] as num?)?.toInt() ?? 0;
+      if (mounted) setState(() => sec = s);
+    } else if (call.method == 'onTaskVoiceStopped') {
+      final m = (call.arguments as Map?) ?? const {};
+      final ok = m['ok'] == true;
+      final path = (m['filePath'] as String?) ?? '';
+      final dur = (m['sec'] as num?)?.toInt() ?? 1;
+      final cancelled = m['cancelled'] == true;
+      final msg = (m['msg'] as String?) ?? '';
+      _activeTaskVoiceBox = null;
+      if (mounted) {
+        setState(() {
+          rec = false;
+          busy = false;
+          sec = 0;
+          if (ok && path.isNotEmpty) {
+            _tag = '[hxvoice:$path|${dur < 1 ? 1 : dur}]';
+          }
+        });
+        if (ok && _tag != null) widget.onChanged?.call(_tag);
+        if (!ok && !cancelled && msg.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        }
+      }
+      if (_stopCompleter != null && !_stopCompleter!.isCompleted) {
+        _stopCompleter!.complete();
+      }
+      _stopCompleter = null;
+    }
+  }
+
+  Future<bool> _ensureMic() async {
+    try {
+      final r = await hxAlertVoiceChannel.invokeMethod('ensureMicPermission');
+      return r == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> startRec() async {
+    if (busy) return;
+    if (!Platform.isAndroid) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('电脑版请直接打字备注（支持 #标签）')));
+      return;
+    }
+    setState(() => busy = true);
+    final okMic = await _ensureMic();
+    if (!okMic) {
+      if (mounted) {
+        setState(() => busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先允许麦克风权限再录音')));
+      }
+      return;
+    }
+    try {
+      final res = await taskVoiceChannel.invokeMethod('startTaskVoice');
+      final m = res is Map ? res : const {};
+      if (!mounted) return;
+      if (m['ok'] == true) {
+        _activeTaskVoiceBox = this;
+        setState(() { rec = true; busy = false; sec = 0; });
+      } else {
+        setState(() => busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${m['msg'] ?? '无法开始录音'}')));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('录音启动失败：$e')));
+      }
+    }
+  }
+
+  Future<void> stopRec({bool save = true}) async {
+    if (!rec) return;
+    try {
+      await taskVoiceChannel.invokeMethod('stopTaskVoice', {'save': save});
+    } catch (_) {
+      if (mounted) setState(() { rec = false; busy = false; });
+    }
+  }
+
+  /// 保存前调用：若还在录音则先自动完成录音，并等到拿到语音标记（超时兜底）
+  Future<String?> ensureStopped() async {
+    if (rec) {
+      _stopCompleter = Completer<void>();
+      await stopRec(save: true);
+      try {
+        await _stopCompleter?.future.timeout(const Duration(seconds: 10));
+      } catch (_) {}
+      _stopCompleter = null;
+    }
+    return _tag;
+  }
+
+  String _fmt(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext context) {
+    if (rec) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFDECEA), borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFF0B4AE)),
+        ),
+        child: Row(children: [
+          const Icon(Icons.mic, color: Color(0xFFD93025), size: 20),
+          const SizedBox(width: 6),
+          Expanded(child: Text('正在录音 ${_fmt(sec)}', style: const TextStyle(color: Color(0xFFD93025), fontWeight: FontWeight.w600, fontSize: 14))),
+          FilledButton(
+            style: FilledButton.styleFrom(visualDensity: VisualDensity.compact, backgroundColor: const Color(0xFFD93025)),
+            onPressed: () => stopRec(save: true),
+            child: const Text('完成录音', style: TextStyle(fontSize: 12)),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            onPressed: () => stopRec(save: false),
+            child: const Text('丢弃', style: TextStyle(fontSize: 12, color: Colors.grey)),
+          ),
+        ]),
+      );
+    }
+    if (_tag != null) {
+      return Row(children: [
+        Expanded(child: VoiceNotePlayer(_tag!)),
+        IconButton(
+          tooltip: '重新录',
+          visualDensity: VisualDensity.compact,
+          onPressed: busy ? null : startRec,
+          icon: const Icon(Icons.refresh, size: 18),
+        ),
+        IconButton(
+          tooltip: '移除语音',
+          visualDensity: VisualDensity.compact,
+          onPressed: busy ? null : () { setState(() => _tag = null); widget.onChanged?.call(null); },
+          icon: const Icon(Icons.close, size: 18, color: Colors.grey),
+        ),
+      ]);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: const Color(0xFF5A4694),
+          side: const BorderSide(color: Color(0xFFB7A8E3)),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        ),
+        icon: busy
+            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.mic, size: 18),
+        label: Text(widget.label, style: const TextStyle(fontSize: 13)),
+        onPressed: busy ? null : startRec,
+      ),
+      Padding(
+        padding: const EdgeInsets.only(top: 3, left: 4),
+        child: Text('原声保存不转文字，不会听错字；到点提醒时可点击播放',
+            style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+      ),
+    ]);
   }
 }

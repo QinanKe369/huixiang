@@ -155,6 +155,15 @@ class DB {
   static bool get isDesktop =>
       Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
+  static Future<void> closeDbForTest() async {
+    try { await _db?.close(); } catch (_) {}
+    _db = null;
+    _resolvedPath = null;
+  }
+  static void setDbPathForTest(String path) {
+    _resolvedPath = path;
+  }
+
   static Future<String> dbFilePath() async {
     if (_resolvedPath != null) return _resolvedPath!;
     if (isDesktop) {
@@ -174,7 +183,7 @@ class DB {
       databaseFactory = databaseFactoryFfi;
     }
     final path = await dbFilePath();
-    _db = await openDatabase(path, version: 6,
+    _db = await openDatabase(path, version: 7,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
@@ -196,6 +205,7 @@ class DB {
       await d.execute('CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'ts INTEGER, action TEXT, detail TEXT)');
       await _createV6Tables(d);
+      await _createV7Tables(d);
       for (final n in ['每日定课', '工作', '生活', '购物']) {
         await d.insert('cats', Cat(name: n, ord: 0).toMap()..remove('id'));
       }
@@ -230,8 +240,16 @@ class DB {
         }
         await _createV6Tables(d);
       }
+      if (oldV < 7) {
+        await _createV7Tables(d);
+      }
     });
     return _db!;
+  }
+
+  static Future<void> _createV7Tables(Database d) async {
+    await d.execute('CREATE TABLE IF NOT EXISTS ask_rules('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, query TEXT, chunkIds TEXT, createdMs INTEGER DEFAULT 0)');
   }
 
   static Future<void> _createV6Tables(Database d) async {
@@ -460,6 +478,135 @@ class DB {
   static Future<List<Map<String, Object?>>> allChunks() async =>
       (await db).query('chunks', orderBy: 'docId, ord');
 
+  // 大批量导入：分批事务写入，界面不卡死，支持进度回调
+  static Future<void> addChunksBatch(List<NoteChunk> list,
+      {void Function(int done, int total)? onProgress}) async {
+    final d = await db;
+    const step = 200;
+    var done = 0;
+    for (var i = 0; i < list.length; i += step) {
+      final end = (i + step < list.length) ? i + step : list.length;
+      final batch = d.batch();
+      for (final c in list.sublist(i, end)) {
+        batch.insert('chunks',
+            {'docId': c.docId, 'groupId': c.groupId, 'text': c.text, 'ord': c.ord});
+      }
+      await batch.commit(noResult: true);
+      done = end;
+      onProgress?.call(done, list.length);
+      await Future<void>.delayed(Duration.zero); // 让出 UI 帧
+    }
+  }
+
+  static Future<void> updateChunk(int chunkId, String text) async {
+    await (await db).update('chunks', {'text': text}, where: 'id=?', whereArgs: [chunkId]);
+  }
+
+  static Future<int> countChunksInGroup(int groupId, {int? docId, String keyword = ''}) async {
+    final d = await db;
+    final cond = StringBuffer('groupId=?');
+    final args = <Object?>[groupId];
+    if (docId != null) { cond.write(' AND docId=?'); args.add(docId); }
+    if (keyword.trim().isNotEmpty) { cond.write(' AND instr(text, ?) > 0'); args.add(keyword.trim()); }
+    final r = await d.rawQuery('SELECT COUNT(*) c FROM chunks WHERE $cond', args);
+    return (r.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  static Future<List<Map<String, Object?>>> chunksInGroup(int groupId,
+      {int? docId, String keyword = '', int limit = 60, int offset = 0}) async {
+    final d = await db;
+    final cond = StringBuffer('c.groupId=?');
+    final args = <Object?>[groupId];
+    if (docId != null) { cond.write(' AND c.docId=?'); args.add(docId); }
+    if (keyword.trim().isNotEmpty) { cond.write(' AND instr(c.text, ?) > 0'); args.add(keyword.trim()); }
+    return d.rawQuery(
+        'SELECT c.id id, c.docId docId, c.groupId groupId, c.text text, c.ord ord, '
+        'COALESCE(d.filename, \'\') filename FROM chunks c LEFT JOIN docs d ON c.docId=d.id '
+        'WHERE $cond ORDER BY c.docId, c.ord LIMIT ? OFFSET ?',
+        [...args, limit, offset]);
+  }
+
+  static Future<Map<int, int>> groupChunkCounts() async {
+    final r = await (await db).rawQuery('SELECT groupId, COUNT(*) c FROM chunks GROUP BY groupId');
+    return {for (final m in r) (m['groupId'] as num).toInt(): (m['c'] as num).toInt()};
+  }
+
+  // 某分组内按来源文件（书/txt）拆分统计
+  static Future<List<Map<String, Object?>>> docBreakdown(int groupId) async {
+    return (await db).rawQuery(
+        'SELECT c.docId docId, COALESCE(d.filename, \'未命名来源\') filename, COUNT(*) cnt '
+        'FROM chunks c LEFT JOIN docs d ON c.docId=d.id WHERE c.groupId=? '
+        'GROUP BY c.docId ORDER BY MIN(c.id)', [groupId]);
+  }
+
+  static Future<Map<String, Object?>?> findDocByName(String filename) async {
+    final r = await (await db).query('docs', where: 'filename=?', whereArgs: [filename], limit: 1);
+    return r.isEmpty ? null : r.first;
+  }
+
+  static Future<int> docChunkCount(int docId) async {
+    final r = await (await db).rawQuery('SELECT COUNT(*) c FROM chunks WHERE docId=?', [docId]);
+    return (r.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  static Future<void> deleteDocChunks(int docId) async {
+    final d = await db;
+    final r = await d.query('chunks', columns: ['id'], where: 'docId=?', whereArgs: [docId]);
+    final ids = [for (final m in r) m['id'] as int];
+    for (final id in ids) {
+      await d.delete('pins', where: 'chunkId=?', whereArgs: [id]);
+      await d.delete('catEcho', where: 'chunkId=?', whereArgs: [id]);
+    }
+    await d.delete('chunks', where: 'docId=?', whereArgs: [docId]);
+  }
+
+  // ---- 问法教学规则（教一次就记住：以后这样问直接按 1~6 顺位贴这几句） ----
+  static Future<List<Map<String, Object?>>> askRules() async =>
+      (await db).query('ask_rules', orderBy: 'id DESC');
+  static Future<int> addAskRule(String query, List<int> chunkIds) async {
+    final d = await db;
+    final old = await d.query('ask_rules', where: 'query=?', whereArgs: [query], limit: 1);
+    if (old.isNotEmpty) {
+      final id = old.first['id'] as int;
+      await d.update('ask_rules',
+          {'chunkIds': jsonEncode(chunkIds), 'createdMs': DateTime.now().millisecondsSinceEpoch},
+          where: 'id=?', whereArgs: [id]);
+      return id;
+    }
+    return d.insert('ask_rules', {
+      'query': query, 'chunkIds': jsonEncode(chunkIds),
+      'createdMs': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+  static Future<void> delAskRule(int id) async {
+    await (await db).delete('ask_rules', where: 'id=?', whereArgs: [id]);
+  }
+
+  static Future<void> reorderPins(int taskId, List<int> orderedChunkIds) async {
+    final d = await db;
+    final b = d.batch();
+    for (var i = 0; i < orderedChunkIds.length; i++) {
+      b.update('pins', {'ord': i}, where: 'taskId=? AND chunkId=?', whereArgs: [taskId, orderedChunkIds[i]]);
+    }
+    await b.commit(noResult: true);
+  }
+  static Future<void> reorderCatEcho(int catId, List<int> orderedChunkIds) async {
+    final d = await db;
+    final b = d.batch();
+    for (var i = 0; i < orderedChunkIds.length; i++) {
+      b.update('catEcho', {'ord': i}, where: 'catId=? AND chunkId=?', whereArgs: [catId, orderedChunkIds[i]]);
+    }
+    await b.commit(noResult: true);
+  }
+  static Future<void> unbindCatEcho(int catId, int chunkId) async {
+    await (await db).delete('catEcho', where: 'catId=? AND chunkId=?', whereArgs: [catId, chunkId]);
+  }
+  static Future<List<int>> catEchoForOrderedIds(int catId) async {
+    final r = await (await db).query('catEcho', columns: ['id', 'chunkId'],
+        where: 'catId=?', whereArgs: [catId], orderBy: 'ord, id');
+    return [for (final m in r) m['chunkId'] as int];
+  }
+
   // ---- 回响绑定 ----
   static Future<void> pinChunk(int taskId, int chunkId, int ord) async {
     final d = await db;
@@ -476,7 +623,12 @@ class DB {
   static Future<void> bindCatEcho(int catId, int chunkId, int ord) async {
     final d = await db;
     await d.delete('catEcho', where: 'catId=? AND chunkId=?', whereArgs: [catId, chunkId]);
-    await d.insert('catEcho', {'catId': catId, 'chunkId': chunkId, 'ord': ord});
+    var o = ord;
+    if (ord < 0) {
+      final cur = await catEchoFor(catId);
+      o = cur.length; // 追加到末尾顺位，不顶掉前面排好的 1~6 句
+    }
+    await d.insert('catEcho', {'catId': catId, 'chunkId': chunkId, 'ord': o});
   }
   static Future<List<int>> catEchoFor(int catId) async {
     final r = await (await db).query('catEcho', where: 'catId=?', whereArgs: [catId],

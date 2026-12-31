@@ -308,13 +308,21 @@ Future<String> _scheduleOne({
 }
 
 // 调度某任务：主提醒 + 提前提醒（可选）+ 未处理补提醒（按设定间隔/次数）
+String _taskNotifBody(Task t) {
+  final hasVoice = t.note.contains('[hxvoice:');
+  final txt = t.note.replaceAll(RegExp(r'\[hxvoice:[^\]|]+\|\d+\]'), '').trim();
+  if (hasVoice && txt.isNotEmpty) return '🎙 含语音原声，点开可听：$txt';
+  if (hasVoice) return '🎙 这条提醒带语音原声，点进来听录音';
+  return t.title;
+}
+
 Future<String> scheduleTask(Task t, {String? body}) async {
   if (t.due == null || t.done || t.deletedAtMs != null) return '跳过(无时间/已完成)';
   if (!t.due!.isAfter(DateTime.now())) return '跳过(时间已过)';
   final spec = await resolveVibSpec(t);
   final mainRes = await _scheduleOne(
     id: t.id ?? 0, when: t.due!, title: '该做啦 · ${t.title}',
-    body: body ?? t.title, t: t, payload: 'task:${t.id ?? 0}',
+    body: body ?? _taskNotifBody(t), t: t, payload: 'task:${t.id ?? 0}',
   );
   // 提前提醒（不弹全屏，轻震）
   if (t.leadMin > 0) {

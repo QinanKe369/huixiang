@@ -351,8 +351,20 @@ object FlashStore {
         return db.insert("chunks", null, cv).toInt()
     }
 
+    private fun guessGroupByNameInner(db: SQLiteDatabase, body: String): Int? {
+        if (body.length < 2) return null
+        var bestId: Int? = null
+        var bestLen = 0
+        for (g in groupListInner(db)) {
+            val gn = g.name.trim()
+            if (gn.length < 2 || gn == "未分组" || gn == "未分类" || gn == DEFAULT_NOTE_GROUP) continue
+            if (body.contains(gn) && gn.length > bestLen) { bestId = g.id; bestLen = gn.length }
+        }
+        return bestId
+    }
+
     private fun placeToNoteInner(db: SQLiteDatabase, body: String, groupHint: Int?, audioPath: String?, durationSec: Int): Triple<Int, Int, String> {
-        val g = ensureGroupInner(db, groupHint)
+        val g = ensureGroupInner(db, groupHint ?: guessGroupByNameInner(db, body))
         val text = when {
             !audioPath.isNullOrEmpty() && body.isNotEmpty() -> "${voiceTagOf(audioPath, durationSec)} $body"
             !audioPath.isNullOrEmpty() -> voiceTagOf(audioPath, durationSec)
