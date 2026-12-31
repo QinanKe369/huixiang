@@ -605,7 +605,7 @@ class FlashOverlayService : Service() {
             }
             val gripTv = TextView(this).apply {
                 text = "⠿ 闪念胶囊"
-                textSize = 15f; typeface = Typeface.BOLD; setTextColor(PURPLE)
+                textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(PURPLE)
             }
             topBar.addView(gripTv)
             val tipTv = TextView(this).apply {
@@ -718,7 +718,7 @@ class FlashOverlayService : Service() {
 
             val voiceBtn = TextView(this).apply {
                 text = "● 录音"
-                textSize = 12f; typeface = Typeface.BOLD; gravity = Gravity.CENTER
+                textSize = 12f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
                 setTextColor(RED)
                 setPadding(dp(8), 0, dp(8), 0)
                 background = rounded(0xFFFBEAE6.toInt(), 10)
@@ -731,7 +731,7 @@ class FlashOverlayService : Service() {
 
             val saveBtn = TextView(this).apply {
                 text = "存"
-                textSize = 14f; typeface = Typeface.BOLD; gravity = Gravity.CENTER
+                textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 background = rounded(PURPLE, 10)
             }
@@ -753,12 +753,12 @@ class FlashOverlayService : Service() {
             }
             recTimerTv = TextView(this).apply {
                 text = "● 录音中 0:00"
-                textSize = 14f; typeface = Typeface.BOLD; setTextColor(RED)
+                textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(RED)
             }
             rBox.addView(recTimerTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             recStopBtn = TextView(this).apply {
                 text = "■ 停止"
-                textSize = 16f; typeface = Typeface.BOLD; gravity = Gravity.CENTER
+                textSize = 16f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 background = rounded(0xFFD93025.toInt(), 12)
             }
@@ -780,7 +780,7 @@ class FlashOverlayService : Service() {
             // 5. 最近小胶囊列表（ScrollView 限高 240dp，内部 ScrollView 可上下滑）
             val capHeader = TextView(this).apply {
                 text = "最近闪念胶囊（可试听 / 改归位 / 撤销）"
-                textSize = 11f; typeface = Typeface.BOLD; setTextColor(INK2)
+                textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK2)
                 setPadding(0, dp(2), 0, dp(4))
             }
             root.addView(capHeader)
@@ -849,7 +849,7 @@ class FlashOverlayService : Service() {
         val tv = TextView(this)
         tv.text = label
         tv.textSize = 12f
-        tv.typeface = Typeface.BOLD
+        tv.typeface = Typeface.DEFAULT_BOLD
         tv.gravity = Gravity.CENTER
         tv.setPadding(dp(11), dp(5), dp(11), dp(5))
         styleModeChip(tv, selected)
@@ -1100,7 +1100,7 @@ class FlashOverlayService : Service() {
             }
             val tagTv = TextView(this).apply {
                 text = tag
-                textSize = 10f; typeface = Typeface.BOLD
+                textSize = 10f; typeface = Typeface.DEFAULT_BOLD
                 val c = colorForKind(colorType)
                 setTextColor(c)
                 background = rounded(applyAlphaColor(c, 0.13f), 8)
@@ -1131,9 +1131,8 @@ class FlashOverlayService : Service() {
             if (audio.isNotEmpty()) {
                 val playBtn = TextView(this).apply {
                     text = if (playingPath == audio) "■ 停止" else "▶ 试听${if (dur > 0) "(${dur}s)" else ""}"
-                    textSize = 11f; typeface = Typeface.BOLD; setTextColor(0xFF2F6F8F.toInt())
+                    textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFF2F6F8F.toInt())
                     setPadding(dp(6), dp(4), dp(8), dp(4))
-                    tag = audio
                 }
                 if (playingPath == audio) playingBtn = playBtn
                 playBtn.setOnClickListener { togglePlay(audio, playBtn) }
@@ -1217,7 +1216,7 @@ class FlashOverlayService : Service() {
                     }
                     val titleTv = TextView(this).apply {
                         text = "改归位到…"
-                        textSize = 16f; typeface = Typeface.BOLD; setTextColor(INK)
+                        textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
                     }
                     container.addView(titleTv)
                     val subTv = TextView(this).apply {
@@ -1231,7 +1230,7 @@ class FlashOverlayService : Service() {
 
                     fun addSectionHeader(t: String) {
                         container.addView(TextView(this@FlashOverlayService).apply {
-                            text = t; textSize = 12f; typeface = Typeface.BOLD; setTextColor(PURPLE)
+                            text = t; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(PURPLE)
                             setPadding(0, dp(8), 0, dp(4))
                         })
                     }

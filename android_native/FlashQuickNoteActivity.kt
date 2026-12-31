@@ -79,7 +79,7 @@ class FlashQuickNoteActivity : Activity() {
         return try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            !pm.isInteractive || km.isKeyguardLocked
+            (!pm.isInteractive || km.isKeyguardLocked)
         } catch (_: Exception) { true }
     }
 
@@ -139,7 +139,7 @@ class FlashQuickNoteActivity : Activity() {
         // 标题行
         val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         titleRow.addView(TextView(this).apply {
-            text = "回响 · 速记一笔"; textSize = 16f; typeface = android.graphics.Typeface.BOLD; setTextColor(PURPLE)
+            text = "回响 · 速记一笔"; textSize = 16f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(PURPLE)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(TextView(this).apply {
             text = "关闭"; textSize = 12f; setTextColor(INK2); setPadding(dp(10), dp(4), dp(4), dp(4))
@@ -190,7 +190,7 @@ class FlashQuickNoteActivity : Activity() {
         audioLabel = TextView(this).apply { textSize = 12f; setTextColor(0xFF2F6F8F.toInt()) }
         audioBar?.addView(audioLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         audioBar?.addView(TextView(this).apply {
-            text = "▶ 试听"; textSize = 12f; typeface = android.graphics.Typeface.BOLD; setTextColor(0xFF2F6F8F.toInt())
+            text = "▶ 试听"; textSize = 12f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(0xFF2F6F8F.toInt())
             setPadding(dp(8), dp(4), dp(8), dp(4))
             setOnClickListener { playPendingAudio() }
         })
@@ -217,7 +217,7 @@ class FlashQuickNoteActivity : Activity() {
         }
         recBtn = TextView(this).apply {
             text = "● 录音"
-            textSize = 13f; typeface = android.graphics.Typeface.BOLD; gravity = Gravity.CENTER
+            textSize = 13f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             setTextColor(RED); background = rounded(0xFFFBEAE6.toInt(), 11)
             setPadding(dp(12), dp(11), dp(12), dp(11))
         }
@@ -226,7 +226,7 @@ class FlashQuickNoteActivity : Activity() {
 
         saveBtn = TextView(this).apply {
             text = "保存并收起"
-            textSize = 14f; typeface = android.graphics.Typeface.BOLD; gravity = Gravity.CENTER
+            textSize = 14f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             setTextColor(Color.WHITE); background = rounded(PURPLE, 11)
             setPadding(dp(12), dp(11), dp(12), dp(11))
         }
@@ -242,7 +242,7 @@ class FlashQuickNoteActivity : Activity() {
 
     private fun makeModeChip(label: String, sel: Boolean, onClick: () -> Unit): TextView {
         val tv = TextView(this)
-        tv.text = label; tv.textSize = 12f; tv.typeface = android.graphics.Typeface.BOLD
+        tv.text = label; tv.textSize = 12f; tv.typeface = android.graphics.Typeface.DEFAULT_BOLD
         tv.gravity = Gravity.CENTER
         tv.setPadding(dp(12), dp(5), dp(12), dp(5))
         styleChip(tv, sel)
