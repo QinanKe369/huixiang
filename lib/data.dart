@@ -39,17 +39,20 @@ class Task {
   int? deletedAtMs; // 非 null = 在回收站
   List<SubItem> subs;
   int color; // 任务颜色：0 无 1 紫 2 红 3 黄 4 绿 5 蓝
+  int alertMode; // 提醒方式：0 跟随分类 1 仅振动 2 响铃+振动 3 静音不震动
+  String? taskSound; // 任务自定义提醒音路径（优先于分类）
   Task({
     this.id, required this.title, this.note = '', required this.catId,
     this.priority = 1, this.dueMs, this.repeat = 'none', this.done = false,
     this.doneAtMs, this.deletedAtMs, List<SubItem>? subs, this.color = 0,
+    this.alertMode = 0, this.taskSound,
   }) : subs = subs ?? [];
 
   Map<String, Object?> toMap() => {
         'id': id, 'title': title, 'note': note, 'catId': catId, 'priority': priority,
         'dueMs': dueMs, 'repeat': repeat, 'done': done ? 1 : 0, 'doneAtMs': doneAtMs,
         'deletedAtMs': deletedAtMs, 'subs': jsonEncode(subs.map((s) => s.toJson()).toList()),
-        'color': color,
+        'color': color, 'alertMode': alertMode, 'taskSound': taskSound,
       };
   static Task fromMap(Map m) => Task(
         id: m['id'] as int?, title: m['title'] as String, note: m['note'] as String? ?? '',
@@ -60,6 +63,8 @@ class Task {
         subs: ((jsonDecode(m['subs'] as String? ?? '[]') as List))
             .map(SubItem.fromJson).toList(),
         color: m['color'] as int? ?? 0,
+        alertMode: m['alertMode'] as int? ?? 0,
+        taskSound: m['taskSound'] as String?,
       );
   DateTime? get due => dueMs == null ? null : DateTime.fromMillisecondsSinceEpoch(dueMs!);
 }
@@ -80,14 +85,14 @@ class DB {
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(join(dir, 'huixiang.db'), version: 2,
+    _db = await openDatabase(join(dir, 'huixiang.db'), version: 3,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
       await d.execute('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'title TEXT, note TEXT, catId INTEGER, priority INTEGER, dueMs INTEGER,'
           'repeat TEXT, done INTEGER, doneAtMs INTEGER, deletedAtMs INTEGER, subs TEXT,'
-          'color INTEGER DEFAULT 0)');
+          'color INTEGER DEFAULT 0, alertMode INTEGER DEFAULT 0, taskSound TEXT)');
       await d.execute('CREATE TABLE docs(id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT)');
       await d.execute('CREATE TABLE groups(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ord INTEGER)');
       await d.execute('CREATE TABLE chunks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
@@ -105,6 +110,11 @@ class DB {
       // v1 → v2：任务新增「颜色」列（老数据默认 0 无色）
       if (oldV < 2) {
         await d.execute('ALTER TABLE tasks ADD COLUMN color INTEGER DEFAULT 0');
+      }
+      // v2 → v3：任务新增「提醒方式」与「自定义提醒音」列
+      if (oldV < 3) {
+        await d.execute('ALTER TABLE tasks ADD COLUMN alertMode INTEGER DEFAULT 0');
+        await d.execute('ALTER TABLE tasks ADD COLUMN taskSound TEXT');
       }
     });
     return _db!;
