@@ -81,8 +81,9 @@ jobs:
                   '</service>'
                   '<receiver android:name=".FlashQuickReceiver" android:exported="false" />'
                   '<receiver android:name=".FlashAlarmReceiver" android:exported="false" />'
-                  '<service android:name=".WidgetTasksService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />'
+                  '<service android:name=".WidgetTasksService" android:exported="true" android:permission="android.permission.BIND_REMOTEVIEWS" />'
                   '<activity android:name=".FlashQuickNoteActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:launchMode="singleTask" />'
+                  '<activity android:name=".WidgetQuoteDetailActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" />'
                   '<activity android:name=".OverlayMicPermissionActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="" />'
                   '<receiver android:name=".FlashBootReceiver" android:exported="true">'
                   '<intent-filter>'
@@ -176,12 +177,12 @@ jobs:
           # 从仓库 android_native_res/ 拷贝三合一小组件布局/drawable/xml 资源
           res_dir = 'android/app/src/main/res'
           import shutil as _shutil_res
-          for sub in ['layout', 'drawable', 'xml']:
+          for sub in ['layout', 'drawable', 'xml', 'raw']:
               src_sub = os.path.join('android_native_res', sub)
               dst_sub = os.path.join(res_dir, sub)
               os.makedirs(dst_sub, exist_ok=True)
               for fn in os.listdir(src_sub):
-                  if fn.endswith('.xml'):
+                  if fn.endswith('.xml') or sub == 'raw':
                       _shutil_res.copy2(os.path.join(src_sub, fn), os.path.join(dst_sub, fn))
                       print('copied widget res:', sub, fn)
           PY

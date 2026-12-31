@@ -15,10 +15,17 @@ String _cleanSnippet(String raw, [int maxLen = 72]) {
   return s.length <= maxLen ? s : '${s.substring(0, maxLen)}…';
 }
 
+String _todayStr() {
+  final n = DateTime.now();
+  return '${n.year.toString().padLeft(4, '0')}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
+}
+
 Future<void> _pushToDesktop(String text, String src, {List<String>? pool}) async {
   final p = await SharedPreferences.getInstance();
   await p.setString(_kCur, text);
   await p.setString(_kSrc, src);
+  // 用户在 App 里主动设定的句子：今天优先保留，第二天自动恢复随机
+  await p.setString('widget_manual_day', _todayStr());
   if (pool != null && pool.isNotEmpty) {
     await p.setString(_kPool, jsonEncode(pool));
   }

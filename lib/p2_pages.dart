@@ -993,6 +993,7 @@ class _DailyQuotesPageState extends State<DailyQuotesPage> {
   String englishOrigin = '内置经典英文库';
   bool loadingNet = false;
   int quoteMode = 0;
+  bool showLib = true, showClassic = true, showEng = true;
 
   @override
   void initState() { super.initState(); _shuffleAll(); _loadMode(); }
@@ -1001,7 +1002,19 @@ class _DailyQuotesPageState extends State<DailyQuotesPage> {
 
   Future<void> _loadMode() async {
     final m = await getQuoteMode();
-    if (mounted) setState(() => quoteMode = m);
+    final p = await SharedPreferences.getInstance();
+    if (mounted) setState(() {
+      quoteMode = m;
+      showLib = p.getBool('widget_show_lib') ?? true;
+      showClassic = p.getBool('widget_show_classic') ?? true;
+      showEng = p.getBool('widget_show_eng') ?? true;
+    });
+  }
+
+  Future<void> _setQuoteSwitch(String key, bool v) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(key, v);
+    try { await const MethodChannel('hx/alert').invokeMethod('updateWidget'); } catch (_) {}
   }
 
   void _shuffleAll() {
@@ -1132,6 +1145,20 @@ class _DailyQuotesPageState extends State<DailyQuotesPage> {
             if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已把 25 条英文经典推入桌面小组件池，桌面切到「每日一句」标签点「换一句」查看')));
           }),
         ]),
+        const SizedBox(height: 8),
+        Text('来源开关（关掉后小组件只显示开启的来源）', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero, dense: true,
+          title: const Text('我的库（每日自动随机笔记库句子）', style: TextStyle(fontSize: 12)),
+          value: showLib, onChanged: (v) { setState(() => showLib = v); _setQuoteSwitch('widget_show_lib', v); }),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero, dense: true,
+          title: const Text('每日经典（公版原文 + 出处，联网补充）', style: TextStyle(fontSize: 12)),
+          value: showClassic, onChanged: (v) { setState(() => showClassic = v); _setQuoteSwitch('widget_show_classic', v); }),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero, dense: true,
+          title: const Text('每日英文（口语英文，点开发音跟读）', style: TextStyle(fontSize: 12)),
+          value: showEng, onChanged: (v) { setState(() => showEng = v); _setQuoteSwitch('widget_show_eng', v); }),
       ],
     )));
   }

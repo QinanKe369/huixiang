@@ -938,7 +938,7 @@ object FlashStore {
                 for (c in catListInner(db)) catNames[c.first] = c.second
                 val sql = "SELECT id, title, catId, color, dueMs, priority, subs FROM tasks " +
                     "WHERE deletedAtMs IS NULL AND done=0 AND dueMs IS NOT NULL AND dueMs < ? " +
-                    "ORDER BY dueMs ASC, priority DESC, id ASC LIMIT 60"
+                    "ORDER BY dueMs ASC, priority DESC, id ASC LIMIT 300"
                 db.rawQuery(sql, arrayOf(todayEnd.toString())).use { c ->
                     while (c.moveToNext()) {
                         val subsStr = c.getString(6) ?: "[]"
@@ -967,6 +967,30 @@ object FlashStore {
             } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
         }
         return list
+    }
+
+    // 小组件「我的库」每日一句池：从本地笔记库 chunks 随机抽取原文并附文档名出处
+    fun queryNoteQuotes(context: Context): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        synchronized(lock) {
+            val db = openDb(context) ?: return out
+            try {
+                db.rawQuery(
+                    "SELECT c.text, d.filename FROM chunks c LEFT JOIN docs d ON c.docId=d.id ORDER BY RANDOM() LIMIT 160",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val raw = stripVoiceTag(c.getString(0) ?: "").replace(Regex("\\s+"), " ").trim()
+                        if (raw.length >= 8) {
+                            val full = if (raw.length > 420) raw.substring(0, 420) else raw
+                            val fn = c.getString(1) ?: ""
+                            out.add(Pair(full, if (fn.isNotEmpty()) "来自笔记库 · $fn" else "来自我的笔记库"))
+                        }
+                    }
+                }
+            } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
+        }
+        return out
     }
 
     fun completeTaskFromWidget(context: Context, taskId: Int): Boolean = synchronized(lock) {
