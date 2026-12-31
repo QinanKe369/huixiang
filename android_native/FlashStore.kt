@@ -976,7 +976,8 @@ object FlashStore {
             val db = openDb(context) ?: return out
             try {
                 db.rawQuery(
-                    "SELECT c.text, d.filename FROM chunks c LEFT JOIN docs d ON c.docId=d.id ORDER BY RANDOM() LIMIT 160",
+                    "SELECT c.text, d.filename FROM chunks c LEFT JOIN docs d ON c.docId=d.id " +
+                        "WHERE (d.filename IS NULL OR d.filename != '每日摘抄') ORDER BY RANDOM() LIMIT 160",
                     null
                 ).use { c ->
                     while (c.moveToNext()) {

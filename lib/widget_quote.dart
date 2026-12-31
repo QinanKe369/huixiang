@@ -50,9 +50,15 @@ Future<void> setManualQuote(String text) async {
 // 从本地笔记库随机抽一批候选句组成池，当前显示其中一句；桌面小组件点「换一句」就在池里换
 Future<int> randomQuoteFromLib() async {
   final rows = await DB.allChunks();
-  final valid = rows.where((r) => (r['text'] as String).trim().length >= 8).toList();
-  if (valid.isEmpty) return 0;
   final docs = await (await DB.db).query('docs');
+  final excludedDocs = <int>{};
+  for (final d in docs) {
+    if ((d['filename'] as String? ?? '') == '每日摘抄') excludedDocs.add(d['id'] as int);
+  }
+  final valid = rows.where((r) =>
+      (r['text'] as String).trim().length >= 8 &&
+      !excludedDocs.contains(r['docId'] as int)).toList();
+  if (valid.isEmpty) return 0;
   String docName(int id) {
     for (final d in docs) { if (d['id'] == id) return d['filename'] as String? ?? ''; }
     return '';

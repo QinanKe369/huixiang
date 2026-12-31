@@ -163,6 +163,11 @@ class MainActivity : FlutterActivity() {
                         HuixiangWidgetProvider.refreshAll(this)
                         result.success(true)
                     }
+                    "switchWidgetSource" -> {
+                        val m = call.argument<Int>("mode") ?: 1
+                        HuixiangWidgetProvider.switchSourceNow(this, m)
+                        result.success(true)
+                    }
                     "canDrawOverlays" -> {
                         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
                         result.success(ok)

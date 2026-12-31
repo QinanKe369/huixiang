@@ -1130,19 +1130,22 @@ class _DailyQuotesPageState extends State<DailyQuotesPage> {
         Wrap(spacing: 8, children: [
           ChoiceChip(label: const Text('笔记库随机'), selected: quoteMode == 0, onSelected: (_) async {
             await (await SharedPreferences.getInstance()).setInt(kQuoteModePref, kQuoteModeLib);
-            final n = await randomQuoteFromLib();
+            try {
+              await const MethodChannel('hx/alert').invokeMethod('switchWidgetSource', {'mode': 0});
+              await (await SharedPreferences.getInstance()).remove('widget_manual_day');
+            } catch (_) { await randomQuoteFromLib(); }
             setState(() => quoteMode = 0);
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(n > 0 ? '已从笔记库抽句并同步到桌面小组件' : '笔记库还是空的，先去导入 txt 或写一段笔记')));
+            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已切到「我的库」：只抽你自己的笔记（0 条时显示空提示，绝不混入古诗名言）')));
           }),
           ChoiceChip(label: const Text('每日经典'), selected: quoteMode == 1, onSelected: (_) async {
             await syncClassicToWidget();
             setState(() => quoteMode = 1);
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已把 30 条「原文——出处」推入桌面小组件池，桌面点「换一句」即可切换')));
+            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已切到「每日经典」：近千条中华文化古籍哲理瑰宝（含道藏丹道/佛藏/中医等），联网自动更新大库')));
           }),
           ChoiceChip(label: const Text('每日英文'), selected: quoteMode == 2, onSelected: (_) async {
             await syncEnglishToWidget();
             setState(() => quoteMode = 2);
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已把 25 条英文经典推入桌面小组件池，桌面切到「每日一句」标签点「换一句」查看')));
+            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已切到「每日英文」：883 句日常对话口语，由易到难 L1-L4 分级配中文，点开可跟读')));
           }),
         ]),
         const SizedBox(height: 8),

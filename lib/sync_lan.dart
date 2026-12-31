@@ -31,6 +31,8 @@ class LanSync {
   bool running = false;
   String statusMsg = '尚未启动';
   String localIp = '';
+  List<String> localIps = [];
+  final Set<String> savedIps = {}; // 手动连接成功或保存过的对端 IP（支持 Tailscale 异地自动同步）
   String deviceId = '';
   String deviceName = '回响设备';
   String lastResult = '';
@@ -55,12 +57,24 @@ class LanSync {
         (Platform.isWindows ? 'Windows电脑' : '安卓手机');
     try {
       final ifs = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      final found = <String>[];
       for (final i in ifs) {
         for (final a in i.addresses) {
-          if (!a.isLoopback) { localIp = a.address; break; }
+          if (!a.isLoopback && !found.contains(a.address)) found.add(a.address);
         }
-        if (localIp.isNotEmpty) break;
       }
+      // 优先展示 192.168 / 10. / 172. 常见局域网地址，方便用户抄写给另一台设备
+      found.sort((a, b) {
+        int rank(String s) => s.startsWith('192.168.') ? 0 : (s.startsWith('10.') || s.startsWith('172.') ? 1 : 2);
+        return rank(a).compareTo(rank(b));
+      });
+      localIps = found;
+      if (found.isNotEmpty) localIp = found.first;
+    } catch (_) {}
+    try {
+      savedIps
+        ..clear()
+        ..addAll(p.getStringList('sync_saved_ips') ?? const <String>[]);
     } catch (_) {}
     if (localIp.isEmpty) localIp = '本机IP获取中';
   }
@@ -123,6 +137,10 @@ class LanSync {
           if (DateTime.now().difference(e.lastSeen).inSeconds < 90) {
             syncWithIp(e.ip, silent: true);
           }
+        }
+        // 已保存的对方 IP（含 Tailscale 100.x 异地组网地址）定时自动同步
+        for (final ip in savedIps.toList()) {
+          syncWithIp(ip, silent: true);
         }
       });
     } catch (e) {
@@ -224,9 +242,41 @@ class LanSync {
     _emitMerged();
   }
 
-  Future<Map<String, dynamic>> syncWithIp(String ip, {bool silent = false}) async {
-    ip = ip.trim();
-    if (ip.isEmpty || ip == localIp) return {'ok': false, 'msg': '这是本机 IP'};
+  static String normalizeHost(String raw) {
+    var s = raw.trim();
+    s = s.replaceFirst(RegExp(r'^https?://'), '');
+    final slash = s.indexOf('/');
+    if (slash >= 0) s = s.substring(0, slash);
+    final colon = s.indexOf(':');
+    if (colon > 0) s = s.substring(0, colon);
+    return s.trim();
+  }
+
+  Future<void> saveIp(String ip) async {
+    final h = normalizeHost(ip);
+    if (h.isEmpty || h == localIp) return;
+    if (!savedIps.contains(h)) {
+      savedIps.add(h);
+      try {
+        final p = await SharedPreferences.getInstance();
+        await p.setStringList('sync_saved_ips', savedIps.toList());
+      } catch (_) {}
+    }
+  }
+
+  Future<void> removeSavedIp(String ip) async {
+    savedIps.remove(ip);
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setStringList('sync_saved_ips', savedIps.toList());
+    } catch (_) {}
+    _emitMerged();
+  }
+
+  Future<Map<String, dynamic>> syncWithIp(String rawIp, {bool silent = false}) async {
+    final ip = normalizeHost(rawIp);
+    if (ip.isEmpty) return {'ok': false, 'msg': '请输入对方 IP 地址'};
+    if (ip == localIp || localIps.contains(ip)) return {'ok': false, 'msg': '这是本机 IP'};
     if (_connecting.contains(ip)) return {'ok': false, 'msg': '正在同步中，请稍候'};
     _connecting.add(ip);
     try {
@@ -255,16 +305,22 @@ class LanSync {
         lastResult = changed
             ? '同步成功，合并了新内容（${DateFormatHelper.hhmm(lastSyncTime!)}）'
             : '同步完成，两端数据已一致（${DateFormatHelper.hhmm(lastSyncTime!)}）';
-        if (!silent || changed) _emitMerged();
+        // 保存成功连上的 IP，之后每 30 秒自动重连同步（支持异地组网）
+        await saveIp(ip);
         // 记录对方为已知设备
-        peers.putIfAbsent(ip, () => LanPeer(ip: ip, name: 'IP $ip', deviceId: m['deviceId'] as String? ?? ip, lastSeen: DateTime.now()));
+        if (peers.containsKey(ip)) {
+          peers[ip]!.lastSeen = DateTime.now();
+        } else {
+          peers[ip] = LanPeer(ip: ip, name: 'IP $ip', deviceId: m['deviceId'] as String? ?? ip, lastSeen: DateTime.now());
+        }
+        if (!silent || changed) _emitMerged();
         try { await rescheduleAll(); } catch (_) {}
         return {'ok': true, 'msg': lastResult, 'changed': changed};
       } finally {
         client.close(force: true);
       }
     } catch (e) {
-      final msg = '连不上 $ip（请确认对方已打开回响且在同一 Wi-Fi）：$e';
+      final msg = '连不上 $ip（请确认对方已打开回响、IP 无误，且处于同一 Wi-Fi 或同一异地组网）：$e';
       if (!silent) { lastResult = msg; }
       return {'ok': false, 'msg': msg};
     } finally {
@@ -598,7 +654,7 @@ class _LanSyncCardState extends State<LanSyncCard> {
           Row(children: [
             Icon(Icons.wifi, color: Util.purple(context)),
             const SizedBox(width: 6),
-            Expanded(child: Text('同一 Wi-Fi 双端自动同步（手机 ↔ 电脑）',
+            Expanded(child: Text('双端同步（同一 Wi-Fi 自动 / 异地组网远程同步）',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.ink(context)))),
           ]),
           SwitchListTile(dense: true, contentPadding: EdgeInsets.zero,
@@ -610,8 +666,22 @@ class _LanSyncCardState extends State<LanSyncCard> {
             }),
           Text(s.statusMsg, style: TextStyle(fontSize: 12, color: Util.purple(context))),
           const SizedBox(height: 4),
-          Text('本机名称：${s.deviceName}　本机 IP：${s.localIp}',
-              style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+          Text('本机名称：${s.deviceName}\n本机 IP（填给对方）：${(s.localIps.isEmpty ? s.localIp : s.localIps.join('、'))}',
+              style: TextStyle(fontSize: 12, color: Util.ink2(context), height: 1.45)),
+          if (s.savedIps.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('已记住的设备地址（每 30 秒自动尝试同步，断网恢复后自动重连）：',
+                style: TextStyle(fontSize: 12, color: Util.purple(context))),
+            for (final ip in s.savedIps) ListTile(dense: true, contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.sync, size: 18),
+              title: Text(ip, style: const TextStyle(fontSize: 13)),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                TextButton(onPressed: busy ? null : () => _syncOne(ip), child: const Text('同步')),
+                TextButton(onPressed: () async { await s.removeSavedIp(ip); setState(() {}); },
+                    child: const Text('删除')),
+              ]),
+            ),
+          ],
           if (s.lastResult.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6),
               child: Text(s.lastResult, style: TextStyle(fontSize: 12, color: Util.green(context)))),
           const SizedBox(height: 8),
@@ -625,18 +695,21 @@ class _LanSyncCardState extends State<LanSyncCard> {
           ),
           Row(children: [
             Expanded(child: TextField(controller: ipCtrl,
-              keyboardType: TextInputType.number,
+              keyboardType: TextInputType.url,
               decoration: const InputDecoration(
-                isDense: true, labelText: '手动输入对方 IP（自动搜不到时用）',
-                hintText: '例如 192.168.0.105', border: OutlineInputBorder()),
+                isDense: true, labelText: '填对方 IP（只填数字地址，不用填端口）',
+                hintText: '例如 192.168.1.105 或组网 IP 100.x.x.x', border: OutlineInputBorder()),
             )),
             const SizedBox(width: 8),
             FilledButton(onPressed: busy ? null : () => _syncOne(ipCtrl.text.trim()),
                 child: const Text('连接同步')),
           ]),
           Padding(padding: const EdgeInsets.only(top: 8),
-            child: Text('说明：任务、分类、笔记库、闪念学习规则、一键听收藏都会双向合并，改过的内容以最新修改为准，不会互相清空。Windows 首次运行若弹「Windows 安全中心警报」，请勾选「专用网络」并点允许。',
-                style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.5))),
+            child: Text(
+              '怎么填 IP：① 同一 Wi-Fi：手机填电脑上方显示的「本机 IP」（192.168 开头），电脑端也可填手机的 IP，点「连接同步」。成功后自动记住，之后每 30 秒自动同步。\n'
+              '② 人不在家 / 手机流量也能远程同步：家里电脑和手机都装免费的 Tailscale 并用同一账号登录，两台设备会各得到一个 100.x.x.x 的组网 IP。在上方填电脑的那个 100.x 地址点「连接同步」一次，以后在外面用流量也会自动和家里电脑同步（需家里电脑开机且回响在运行）。\n'
+              '③ 说明：任务、分类、笔记库、闪念学习规则、一键听收藏都会双向合并，不会互相清空。Windows 防火墙弹窗请勾选「专用网络」并点允许。',
+              style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.5))),
         ],
       )),
     );

@@ -169,7 +169,21 @@ Future<void> pushSourcePoolToWidget(List<String> poolItems, String label, {Strin
   } catch (_) {}
 }
 
+Future<bool> _nativeSwitchWidgetSource(int mode) async {
+  try {
+    await const MethodChannel('hx/alert').invokeMethod('switchWidgetSource', {'mode': mode});
+    final p = await SharedPreferences.getInstance();
+    await p.remove('widget_manual_day');
+    await p.remove('widget_pool');
+    await p.setInt(kQuoteModePref, mode);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<String> syncClassicToWidget({bool useOnline = false, int count = 30}) async {
+  if (await _nativeSwitchWidgetSource(kQuoteModeClassic)) return '每日经典（中华文化古籍库）';
   final items = List<ClassicItem>.from(kClassics)..shuffle(m.Random());
   String label = '每日经典（原文+出处）';
   if (useOnline) {
@@ -191,6 +205,7 @@ Future<String> syncClassicToWidget({bool useOnline = false, int count = 30}) asy
 }
 
 Future<String> syncEnglishToWidget({bool useOnline = false, int count = 25}) async {
+  if (await _nativeSwitchWidgetSource(kQuoteModeEnglish)) return '每日英文（日常口语库）';
   final items = List<EnglishItem>.from(kEnglish)..shuffle(m.Random());
   const label = '每日英文（App内可点按朗读）';
   if (useOnline) {
