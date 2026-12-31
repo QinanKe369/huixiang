@@ -3,6 +3,7 @@ package com.huixiang.huixiang
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
@@ -47,13 +48,27 @@ class WidgetQuoteDetailActivity : Activity() {
     private fun rounded(color: Int, r: Int): GradientDrawable =
         GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
 
+    /** 把颜色整体调深/调浅，用于按钮按压态。 */
+    private fun shaded(color: Int, factor: Float): Int {
+        val r = ((color shr 16 and 0xFF) * factor).toInt().coerceIn(0, 255)
+        val g = ((color shr 8 and 0xFF) * factor).toInt().coerceIn(0, 255)
+        val b = ((color and 0xFF) * factor).toInt().coerceIn(0, 255)
+        return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
+    }
+
+    /** 按压反馈：手指按住时明显变深，松手恢复原色，一眼能看出按到了。 */
+    private fun pressableBg(color: Int, r: Int): StateListDrawable = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), rounded(shaded(color, 0.72f), r))
+        addState(intArrayOf(), rounded(color, r))
+    }
+
     private fun makeButton(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView =
         TextView(this).apply {
             text = label
             textSize = 14.5f
             gravity = Gravity.CENTER
             setTextColor(fg)
-            background = rounded(bg, 12)
+            background = pressableBg(bg, 12)
             setPadding(dp(8), dp(12), dp(8), dp(12))
             setOnClickListener { onClick() }
         }

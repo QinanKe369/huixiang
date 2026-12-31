@@ -594,9 +594,9 @@ class HuixiangWidgetProvider : AppWidgetProvider() {
             // 点正文：打开放大详情弹窗，默认静音绝不自动朗读
             views.setOnClickPendingIntent(R.id.hx_text,
                 detailPendingIntent(context, if (libEmpty) "" else curText, curZh, curSrc, dispMode, false, curTag))
-            // 点卡片上的「朗读」按钮：用户明确点了朗读，打开详情并朗读
+            // 点卡片上的「朗读」按钮：同样只打开详情弹窗，绝不自动出声；想听在弹窗里点「🔊 朗读」
             views.setOnClickPendingIntent(R.id.hx_btn_speak,
-                detailPendingIntent(context, curText, curZh, curSrc, dispMode, true, curTag))
+                detailPendingIntent(context, curText, curZh, curSrc, dispMode, false, curTag))
 
             val nextIntent = Intent(context, HuixiangWidgetProvider::class.java)
                 .setAction(ACTION_NEXT)
