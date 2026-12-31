@@ -45,7 +45,7 @@ class _TodayPageState extends State<TodayPage> {
         DateTime.fromMillisecondsSinceEpoch(t.doneAtMs!).day == now.day).toList();
     String catName(int id) { for (final c in cats) { if (c.id == id) return c.name; } return '收件箱'; }
     return Scaffold(
-      body: SafeArea(child: ListView(padding: const EdgeInsets.all(14), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
         Text('今天 · 还有 ${today.length} 件事', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 12),
         for (final t in today)
@@ -115,6 +115,8 @@ class _ListsPageState extends State<ListsPage> {
             onTap: () => Navigator.pop(context, 'rename')),
         ListTile(leading: Icon(Icons.notifications_active, color: Util.purple(context)),
             title: const Text('设置分类提醒音 / 振动'), onTap: () => Navigator.pop(context, 'alert')),
+        ListTile(leading: const Icon(Icons.swap_vert, color: Util.gold(context)),
+            title: const Text('拖动调整分类顺序'), onTap: () => Navigator.pop(context, 'order')),
         ListTile(leading: Icon(Icons.delete, color: Util.red(context)),
             title: const Text('删除分类（其中任务移入「生活」）'), onTap: () => Navigator.pop(context, 'del')),
       ])));
@@ -123,6 +125,8 @@ class _ListsPageState extends State<ListsPage> {
       if (name != null && name.trim().isNotEmpty) await DB.renameCat(c.id!, name.trim());
     } else if (act == 'alert') {
       await editCatAlert(context, c);
+    } else if (act == 'order') {
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => CategoryOrderPage()));
     } else if (act == 'del') {
       final fallback = cats.where((x) => x.id != c.id).toList();
       await DB.delCat(c.id!, fallback.isNotEmpty ? fallback.first.id! : 0);
@@ -149,7 +153,7 @@ class _ListsPageState extends State<ListsPage> {
           ActionChip(label: const Text('＋ 分类'), onPressed: _addCat),
         ])),
         const Divider(height: 1),
-        Expanded(child: ListView(padding: const EdgeInsets.all(14), children: [
+        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
           for (final t in list) Card(
             margin: const EdgeInsets.only(bottom: 8),
             child: ListTile(
@@ -233,7 +237,7 @@ class _NotesPageState extends State<NotesPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(child: ListView(padding: const EdgeInsets.all(14), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
         Text('笔记库', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 10),
         Row(children: [
@@ -354,17 +358,32 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(child: ListView(padding: const EdgeInsets.all(14), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
         Text('设置', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 10),
         SwitchListTile(title: const Text('夜间深绿模式'), value: darkMode, onChanged: (v) async {
           final p = await SharedPreferences.getInstance(); await p.setBool('dark', v);
           widget.onTheme(v); setState(() => darkMode = v);
         }),
-        SwitchListTile(title: const Text('提醒振动'), value: vibrate, onChanged: (v) async {
+        SwitchListTile(title: const Text('提醒振动（全局）'), value: vibrate, onChanged: (v) async {
           final p = await SharedPreferences.getInstance(); await p.setBool('vibrate', v);
           setState(() => vibrate = v); await rescheduleAll();
         }),
+        ListTile(leading: const Icon(Icons.music_note),
+            title: const Text('分类提醒音与振动'),
+            subtitle: const Text('每个分类单独设提醒音（本地音频/系统音）与振动，长按清单页分类也可'),
+            onTap: () async {
+              final cats = await DB.cats();
+              if (!mounted) return;
+              final sel = await showModalBottomSheet<Cat>(context: context, builder: (_) => SafeArea(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Padding(padding: const EdgeInsets.all(12), child: Text('选一个分类设置它的提醒方式',
+                      style: Theme.of(context).textTheme.titleSmall)),
+                  for (final c in cats) ListTile(leading: const Icon(Icons.label_outline),
+                      title: Text(c.name), onTap: () => Navigator.pop(context, c)),
+                ])));
+              if (sel != null && mounted) await editCatAlert(context, sel);
+            }),
         const Divider(height: 24),
         ListTile(leading: Icon(Icons.delete_outline, color: Util.red(context)),
             title: const Text('回收站'), onTap: () => openTrash(context, widget.onChanged)),
@@ -407,7 +426,7 @@ class _TrashPageState extends State<TrashPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('回收站')),
-      body: ListView(padding: const EdgeInsets.all(14), children: [
+      body: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
         for (final t in items) ListTile(
           title: Text(t.title),
           subtitle: Text(t.deletedAtMs == null ? '' :
