@@ -35,7 +35,7 @@
             android:textColor="#5B4B8A"
             android:paddingLeft="10dp" android:paddingRight="10dp"
             android:paddingTop="3dp" android:paddingBottom="3dp" />
-        <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+        <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
         <TextView android:id="@+id/hx_btn_undo_done" android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:text="撤销打勾" android:textSize="10sp" android:textColor="#A63A50"
             android:visibility="gone"
@@ -57,7 +57,7 @@
                     android:orientation="horizontal" android:gravity="center_vertical"
                     android:background="@drawable/hx_item_bg" android:layout_marginBottom="4dp"
                     android:paddingLeft="8dp" android:paddingRight="8dp" android:paddingTop="5dp" android:paddingBottom="5dp">
-                    <View android:id="@+id/hx_bar_0" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
+                    <TextView android:id="@+id/hx_bar_0" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
                     <TextView android:id="@+id/hx_check_0" android:layout_width="32dp" android:layout_height="34dp" android:gravity="center" android:text="○" android:textSize="22sp" android:textColor="#5B4B8A" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingLeft="3dp">
                         <TextView android:id="@+id/hx_title_0" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#26332A" android:maxLines="1" android:ellipsize="end" />
@@ -71,7 +71,7 @@
                     android:orientation="horizontal" android:gravity="center_vertical"
                     android:background="@drawable/hx_item_bg" android:layout_marginBottom="4dp"
                     android:paddingLeft="8dp" android:paddingRight="8dp" android:paddingTop="5dp" android:paddingBottom="5dp">
-                    <View android:id="@+id/hx_bar_1" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
+                    <TextView android:id="@+id/hx_bar_1" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
                     <TextView android:id="@+id/hx_check_1" android:layout_width="32dp" android:layout_height="34dp" android:gravity="center" android:text="○" android:textSize="22sp" android:textColor="#5B4B8A" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingLeft="3dp">
                         <TextView android:id="@+id/hx_title_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#26332A" android:maxLines="1" android:ellipsize="end" />
@@ -85,7 +85,7 @@
                     android:orientation="horizontal" android:gravity="center_vertical"
                     android:background="@drawable/hx_item_bg" android:layout_marginBottom="4dp"
                     android:paddingLeft="8dp" android:paddingRight="8dp" android:paddingTop="5dp" android:paddingBottom="5dp">
-                    <View android:id="@+id/hx_bar_2" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
+                    <TextView android:id="@+id/hx_bar_2" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
                     <TextView android:id="@+id/hx_check_2" android:layout_width="32dp" android:layout_height="34dp" android:gravity="center" android:text="○" android:textSize="22sp" android:textColor="#5B4B8A" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingLeft="3dp">
                         <TextView android:id="@+id/hx_title_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#26332A" android:maxLines="1" android:ellipsize="end" />
@@ -99,7 +99,7 @@
                     android:orientation="horizontal" android:gravity="center_vertical"
                     android:background="@drawable/hx_item_bg" android:layout_marginBottom="4dp"
                     android:paddingLeft="8dp" android:paddingRight="8dp" android:paddingTop="5dp" android:paddingBottom="5dp">
-                    <View android:id="@+id/hx_bar_3" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
+                    <TextView android:id="@+id/hx_bar_3" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
                     <TextView android:id="@+id/hx_check_3" android:layout_width="32dp" android:layout_height="34dp" android:gravity="center" android:text="○" android:textSize="22sp" android:textColor="#5B4B8A" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingLeft="3dp">
                         <TextView android:id="@+id/hx_title_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#26332A" android:maxLines="1" android:ellipsize="end" />
@@ -113,7 +113,7 @@
                     android:orientation="horizontal" android:gravity="center_vertical"
                     android:background="@drawable/hx_item_bg" android:layout_marginBottom="4dp"
                     android:paddingLeft="8dp" android:paddingRight="8dp" android:paddingTop="5dp" android:paddingBottom="5dp">
-                    <View android:id="@+id/hx_bar_4" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
+                    <TextView android:id="@+id/hx_bar_4" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginRight="4dp" android:background="#5B4B8A" />
                     <TextView android:id="@+id/hx_check_4" android:layout_width="32dp" android:layout_height="34dp" android:gravity="center" android:text="○" android:textSize="22sp" android:textColor="#5B4B8A" />
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingLeft="3dp">
                         <TextView android:id="@+id/hx_title_4" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#26332A" android:maxLines="1" android:ellipsize="end" />

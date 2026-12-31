@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:http/http.dart' as http;
 import 'util.dart';
@@ -150,6 +151,7 @@ class OneListenPage extends StatefulWidget {
 class _OneListenPageState extends State<OneListenPage> {
   List<Map<String, dynamic>> items = [];
   bool busy = false;
+  final pasteCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -158,8 +160,109 @@ class _OneListenPageState extends State<OneListenPage> {
   }
 
   Future<void> _load() async {
-    final l = await loadListenItems();
+    final p = await SharedPreferences.getInstance();
+    var l = await loadListenItems();
+    if (!(p.getBool('oneListenSeededV102') ?? false)) {
+      await p.setBool('oneListenSeededV102', true);
+      if (l.where((e) => e['id'] == 'preset_ximalaya_web').isEmpty) {
+        l.insert(0, {
+          'id': 'preset_ximalaya_web',
+          'name': '喜马拉雅有声电台（网页直达 · 免 App）',
+          'kind': 'url',
+          'value': 'https://www.ximalaya.com/',
+          'note': '点我直接在回响内打开喜马拉雅网页听书，不用装喜马拉雅 App',
+          'tracks': [],
+        });
+        await saveListenItems(l);
+      }
+    }
+    l.sort((a, b) {
+      final am = (a['lastListenMs'] as num?)?.toInt() ?? 0;
+      final bm = (b['lastListenMs'] as num?)?.toInt() ?? 0;
+      return bm.compareTo(am);
+    });
     if (mounted) setState(() => items = l);
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final c = await Clipboard.getData(Clipboard.kTextPlain);
+    if (c?.text != null && c!.text!.trim().isNotEmpty) {
+      pasteCtrl.text = c.text!.trim();
+      setState(() {});
+    }
+  }
+
+  // 贴进来点一下：自动挑链接 → 存成收听卡片 → 后台抓声音列表 → 抓到就直接进播放器播；抓不到就开内置网页帮点播放
+  Future<void> _savePasteAndListen() async {
+    final raw = pasteCtrl.text.trim();
+    if (raw.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('先把链接粘贴进上面的框里')));
+      return;
+    }
+    if (isMiniProgramToken(raw)) {
+      final tok = extractMiniProgramToken(raw);
+      await Clipboard.setData(ClipboardData(text: tok));
+      if (!mounted) return;
+      final go = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+        title: const Text('这是小程序「口令」，已帮你复制'),
+        content: const Text('微信规定「#小程序://」口令只能在微信里打开。我已复制好，点「去微信」后在聊天框粘贴点开即可。\n\n以后想省事，建议在喜马拉雅里点「分享→复制链接」，把链接贴到这里，以后点卡片直接听。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('知道了')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('去微信粘贴')),
+        ]));
+      if (go == true) await launchUrl(Uri.parse('weixin://'), mode: LaunchMode.externalApplication);
+      return;
+    }
+    final urls = extractUrlsFromShare(raw);
+    if (urls.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('没在里面找到网址（要含 http/https 或 ximalaya.com 等域名）')));
+      return;
+    }
+    var url = urls.first;
+    if (urls.length > 1 && mounted) {
+      final sel = await showDialog<String>(context: context, builder: (_) => SimpleDialog(
+        title: const Text('这段文字里有多个链接，存哪一个？'),
+        children: [for (final u in urls) SimpleDialogOption(onPressed: () => Navigator.pop(context, u),
+          child: Text(u, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))],
+      ));
+      if (sel != null) url = sel;
+    }
+    final it = <String, dynamic>{
+      'id': 'l${DateTime.now().millisecondsSinceEpoch}',
+      'name': _defaultNameForUrl(url),
+      'kind': 'url', 'value': url, 'note': '', 'tracks': [],
+    };
+    items.insert(0, it);
+    pasteCtrl.clear();
+    setState(() => busy = true);
+    await saveListenItems(List.of(items));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('已存成卡片，正在后台读取声音列表…'), duration: Duration(seconds: 3)));
+    }
+
+    // 直链音频 / 已能确定播放的，直接进播放器
+    if (isDirectAudioUrl(url)) {
+      it['tracks'] = [{'title': it['name'], 'url': url}];
+      await updateListenItem(it);
+      await _touchListen(it);
+      if (mounted) setState(() => busy = false);
+      if (mounted) await _openItem(it);
+      return;
+    }
+
+    try {
+      final tracks = await resolveTracksForUrl(url).timeout(const Duration(seconds: 25));
+      if (tracks.isNotEmpty) {
+        it['tracks'] = tracks.map((e) => {'title': e['title'], 'url': e['url']}).toList();
+        it['trackIndex'] = 0;
+        it['posSec'] = 0;
+        await updateListenItem(it);
+      }
+    } catch (_) {}
+    await _touchListen(it);
+    if (mounted) setState(() => busy = false);
+    if (mounted) await _openItem(it);
   }
 
   Future<void> _touchListen(Map<String, dynamic> it) async {
@@ -308,7 +411,7 @@ class _OneListenPageState extends State<OneListenPage> {
     }
 
     final tracksRaw = (it['tracks'] as List? ?? []);
-    if (tracksRaw.isNotEmpty && !isDirectAudioUrl(it['value'] as String? ?? '')) {
+    if (tracksRaw.isNotEmpty) {
       final tl = tracksRaw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       final startIdx = ((it['trackIndex'] as num?)?.toInt() ?? 0).clamp(0, tl.length - 1);
       final posSec = (it['posSec'] as num?)?.toInt() ?? 0;
@@ -347,34 +450,50 @@ class _OneListenPageState extends State<OneListenPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('一键听 · 我的电台与声音')),
       body: ListView(padding: const EdgeInsets.all(14), children: [
-        Card(color: const Color(0xFFEDF3EA), child: Padding(padding: const EdgeInsets.all(12), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('怎么用最省事：', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.purple(context))),
-          const SizedBox(height: 4),
-          Text('• 在喜马拉雅点「分享」→ 复制链接，粘贴到回响就能直接听：喜马拉雅链接优先自动抓出曲目列表，点一下顺着合集连播、自动记上次听到第几集和秒数。\n'
-               '• 小程序链接或公众号文章链接：会在回响内置网页里直接打开页面，点页面播放键就能听，不用先切出去找 App。\n'
-               '• 微信小程序本身有官方限制，短链页面若提示要跳微信，点按钮手动跳一次即可。',
-              style: TextStyle(fontSize: 12, color: Util.ink(context), height: 1.55)),
-        ]))),
+        Card(color: const Color(0xFFEDF3EA), elevation: 0, shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16), side: BorderSide(color: Util.purple(context).withOpacity(0.25))),
+          child: Padding(padding: const EdgeInsets.all(14), child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Icon(Icons.link, size: 20, color: Util.purple(context)),
+              const SizedBox(width: 6),
+              Text('把想听的声音链接贴到这里', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Util.purple(context))),
+            ]),
+            const SizedBox(height: 8),
+            TextField(controller: pasteCtrl, minLines: 2, maxLines: 4,
+              decoration: InputDecoration(
+                hintText: '粘贴喜马拉雅「分享→复制链接」的整段文字、小程序短链或网页链接，自动识别里面的网址',
+                filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                isDense: true,
+              )),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(onPressed: _pasteFromClipboard,
+                icon: const Icon(Icons.content_paste, size: 17), label: const Text('从剪贴板粘贴'),
+                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 11)))),
+              const SizedBox(width: 8),
+              Expanded(flex: 2, child: FilledButton.icon(onPressed: busy ? null : _savePasteAndListen,
+                icon: busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.play_arrow, size: 20),
+                label: Text(busy ? '正在读取声音列表…' : '保存并直接听', style: const TextStyle(fontSize: 15)),
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 11)))),
+            ]),
+            Padding(padding: const EdgeInsets.only(top: 8), child: Text(
+              '贴一次存成下面的卡片：以后想听只要点卡片，能抓出音频的直接在回响里顺着连播、记听到第几集；网页类的在回响内打开直接听，不用去开喜马拉雅 App。',
+              style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.45))),
+          ]))),
         const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: busy ? null : _addLink,
-          icon: const Icon(Icons.link, size: 20),
-          label: const Text('＋ 粘贴小程序 / 喜马拉雅 / 网页链接'),
-          style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
+        Align(alignment: Alignment.centerLeft, child: OutlinedButton.icon(
           onPressed: _addLocal,
           icon: const Icon(Icons.audio_file_outlined, size: 18),
           label: const Text('添加手机本地音频'),
-        ),
+        )),
         const Divider(height: 28),
-        Text('我的收听（按最近听过排，点卡片直接接着听）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Util.ink(context))),
+        Text('我的收听卡片（想听时点一下卡片，自动接着播）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Util.ink(context))),
         const SizedBox(height: 8),
         for (final it in linkList) _linkCard(it),
         if (linkList.isEmpty) Padding(padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text('还没有收藏链接，点上方「粘贴链接」把你的听经/喜马拉雅链接存进来。', style: TextStyle(fontSize: 12, color: Util.ink2(context)))),
+            child: Text('还没有收藏链接，把链接贴进上方框里点「保存并直接听」就会出现卡片。', style: TextStyle(fontSize: 12, color: Util.ink2(context)))),
         const SizedBox(height: 14),
         Text('本地音频', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Util.ink(context))),
         const SizedBox(height: 4),
@@ -469,6 +588,7 @@ class _LinkListenPageState extends State<LinkListenPage> {
   bool _loading = true;
   bool _parsing = false;
   bool _triedAutoParse = false;
+  bool _triedAutoPlayJs = false;
   String _pageTitle = '';
   String? _hintMsg;
 
@@ -517,9 +637,17 @@ class _LinkListenPageState extends State<LinkListenPage> {
             _triedAutoParse = true;
             _resolveAndPlay(silent: true);
           }
+          if (!_triedAutoPlayJs) {
+            _triedAutoPlayJs = true;
+            Future.delayed(const Duration(milliseconds: 1600), () { if (mounted) _jsTryPlay(true); });
+          }
         },
       ))
       ..loadRequest(Uri.parse(url));
+    final plat = _wc.platform;
+    if (plat is AndroidWebViewController) {
+      plat.setMediaPlaybackRequiresUserGesture(false);
+    }
   }
 
   Future<void> _resolveAndPlay({bool silent = false}) async {
