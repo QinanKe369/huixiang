@@ -233,14 +233,14 @@ jobs:
         run: |
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "huixiang-windows-v1.0.0-portable.zip" -Force
 
-      - name: 制作 exe 安装包（Inno Setup，失败不阻断便携包）
+      - name: 制作 exe 安装包（Inno Setup）
         shell: powershell
-        continue-on-error: true
         run: |
           choco install innosetup -y --no-progress
           $iscc = (Get-ChildItem -Path "C:\Program Files (x86)\Inno Setup 6","C:\Program Files\Inno Setup 6" -Filter "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
-          & $iscc "tools\huixiang.iss"
+          Copy-Item "tools\huixiang.iss" -Destination "huixiang_build.iss" -Force
+          & $iscc "huixiang_build.iss"
           if (-not (Test-Path "huixiang-setup-v1.0.0.exe")) { throw "installer not produced" }
 
       - name: 上传 Windows 产物
