@@ -12,7 +12,8 @@ import 'util.dart';
 
 class TodayPage extends StatefulWidget {
   final VoidCallback onChanged;
-  const TodayPage({super.key, required this.onChanged});
+  final int rev; // 数据版本号：变化时立刻重新读库
+  const TodayPage({super.key, required this.onChanged, this.rev = 0});
   @override
   State<TodayPage> createState() => _TodayPageState();
 }
@@ -22,16 +23,34 @@ class _TodayPageState extends State<TodayPage> {
   List<Cat> cats = [];
   @override
   void initState() { super.initState(); _load(); }
+  @override
+  void didUpdateWidget(covariant TodayPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rev != widget.rev) _load();
+  }
   Future<void> _load() async {
     all = await DB.tasks();
     cats = await DB.cats();
-    setState(() {});
+    if (mounted) setState(() {});
   }
   Future<void> _toggle(Task t) async {
-    await DB.toggleDone(t);
-    await rescheduleAll();
-    widget.onChanged();
-    _load();
+    try {
+      await DB.toggleDone(t);
+      if (mounted) setState(() {}); // 立即反映：条目移入/移出「已完成」
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('操作失败：$e')));
+    }
+  }
+  Future<void> _del(Task t) async {
+    try {
+      await DB.softDelTask(t.id!);
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('删除失败：$e')));
+    }
   }
   @override
   Widget build(BuildContext context) {
@@ -45,15 +64,24 @@ class _TodayPageState extends State<TodayPage> {
         DateTime.fromMillisecondsSinceEpoch(t.doneAtMs!).day == now.day).toList();
     String catName(int id) { for (final c in cats) { if (c.id == id) return c.name; } return '收件箱'; }
     return Scaffold(
-      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
         Text('今天 · 还有 ${today.length} 件事', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 12),
         for (final t in today)
-          Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            color: Theme.of(context).colorScheme.surface,
-            child: ListTile(
-              leading: Checkbox(value: false, onChanged: (_) => _toggle(t),
+          Dismissible(
+            key: ValueKey('td${t.id}'),
+            background: swipeBackground(context, Icons.check_circle, '完成', Util.green(context), Alignment.centerLeft),
+            secondaryBackground: swipeBackground(context, Icons.delete_outline, '删除', Util.red(context), Alignment.centerRight),
+            onDismissed: (dir) async {
+              setState(() => all.removeWhere((x) => x.id == t.id));
+              if (dir == DismissDirection.startToEnd) {
+                await _toggle(t); // 右滑：完成
+              } else {
+                await _del(t); // 左滑：删除（进回收站）
+              }
+            },
+            child: TaskCard(color: t.color, child: ListTile(
+              leading: Checkbox(value: t.done, onChanged: (_) => _toggle(t),
                   activeColor: Util.green(context)),
               title: Text(t.title, style: TextStyle(color:
                   t.priority == 2 ? Util.red(context) : Util.ink(context))),
@@ -63,10 +91,11 @@ class _TodayPageState extends State<TodayPage> {
                   style: const TextStyle(fontSize: 12)),
               trailing: t.repeat != 'none' ? Icon(Icons.repeat, size: 16, color: Util.ink2(context)) : null,
               onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
-            ),
+            )),
           ),
         if (today.isEmpty) Padding(padding: const EdgeInsets.all(30),
-            child: Center(child: Text('今天没有待办，点中央 ＋ 添加', style: TextStyle(color: Util.ink2(context))))),
+            child: Center(child: Text('今天没有待办，点中央 ＋ 添加\n右滑任务完成 · 左滑删除 · 左右滑动切换页面',
+                textAlign: TextAlign.center, style: TextStyle(color: Util.ink2(context))))),
         if (doneToday.isNotEmpty) ...[
           const SizedBox(height: 10),
           Text('已完成', style: TextStyle(color: Util.ink2(context), fontSize: 12)),
@@ -85,7 +114,8 @@ class _TodayPageState extends State<TodayPage> {
 
 class ListsPage extends StatefulWidget {
   final VoidCallback onChanged;
-  const ListsPage({super.key, required this.onChanged});
+  final int rev;
+  const ListsPage({super.key, required this.onChanged, this.rev = 0});
   @override
   State<ListsPage> createState() => _ListsPageState();
 }
@@ -96,10 +126,34 @@ class _ListsPageState extends State<ListsPage> {
   int selCat = -1; // -1 = 全部
   @override
   void initState() { super.initState(); _load(); }
+  @override
+  void didUpdateWidget(covariant ListsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rev != widget.rev) _load();
+  }
   Future<void> _load() async {
     all = await DB.tasks();
     cats = await DB.cats();
-    setState(() {});
+    if (mounted) setState(() {});
+  }
+  Future<void> _toggle(Task t) async {
+    try {
+      await DB.toggleDone(t);
+      if (mounted) setState(() {});
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('操作失败：$e')));
+    }
+  }
+  Future<void> _del(Task t) async {
+    try {
+      await DB.softDelTask(t.id!);
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('删除失败：$e')));
+    }
   }
   Future<void> _addCat() async {
     final name = await Util.askText(context, '新分类名称');
@@ -153,24 +207,34 @@ class _ListsPageState extends State<ListsPage> {
           ActionChip(label: const Text('＋ 分类'), onPressed: _addCat),
         ])),
         const Divider(height: 1),
-        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
-          for (final t in list) Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: Checkbox(value: t.done, onChanged: (_) async {
-                await DB.toggleDone(t); await rescheduleAll(); widget.onChanged(); _load();
-              }),
-              title: Text(t.title),
-              subtitle: Text(t.due == null ? '无时间' : Util.fmtDue(t.due),
-                  style: const TextStyle(fontSize: 12)),
-              onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
-              onLongPress: () async {
-                await DB.softDelTask(t.id!); await rescheduleAll(); widget.onChanged(); _load();
+        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
+          for (final t in list)
+            Dismissible(
+              key: ValueKey('tl${t.id}'),
+              background: swipeBackground(context, Icons.check_circle, '完成', Util.green(context), Alignment.centerLeft),
+              secondaryBackground: swipeBackground(context, Icons.delete_outline, '删除', Util.red(context), Alignment.centerRight),
+              onDismissed: (dir) async {
+                setState(() => all.removeWhere((x) => x.id == t.id));
+                if (dir == DismissDirection.startToEnd) {
+                  await _toggle(t);
+                } else {
+                  await _del(t);
+                }
               },
+              child: TaskCard(color: t.color, child: ListTile(
+                leading: Checkbox(value: t.done, onChanged: (_) => _toggle(t),
+                    activeColor: Util.green(context)),
+                title: Text(t.title, style: TextStyle(
+                    color: t.done ? Util.ink2(context) : Util.ink(context),
+                    decoration: t.done ? TextDecoration.lineThrough : null)),
+                subtitle: Text(t.due == null ? '无时间' : Util.fmtDue(t.due),
+                    style: const TextStyle(fontSize: 12)),
+                onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
+                onLongPress: () => _del(t),
+              )),
             ),
-          ),
           if (list.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(30),
-              child: Text('没有事项，点中央 ＋ 添加\n长按事项可删除（进回收站）',
+              child: Text('没有事项，点中央 ＋ 添加\n右滑完成 · 左滑或长按删除（进回收站）',
                   textAlign: TextAlign.center, style: TextStyle(color: Util.ink2(context))))),
         ])),
       ])),
@@ -180,7 +244,8 @@ class _ListsPageState extends State<ListsPage> {
 
 class NotesPage extends StatefulWidget {
   final VoidCallback onChanged;
-  const NotesPage({super.key, required this.onChanged});
+  final int rev;
+  const NotesPage({super.key, required this.onChanged, this.rev = 0});
   @override
   State<NotesPage> createState() => _NotesPageState();
 }
@@ -192,7 +257,12 @@ class _NotesPageState extends State<NotesPage> {
   bool asked = false;
   @override
   void initState() { super.initState(); _load(); }
-  Future<void> _load() async { groups = await DB.groups(); setState(() {}); }
+  @override
+  void didUpdateWidget(covariant NotesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rev != widget.rev) _load();
+  }
+  Future<void> _load() async { groups = await DB.groups(); if (mounted) setState(() {}); }
   Future<void> _ask() async {
     final q = qCtrl.text.trim();
     if (q.isEmpty) return;
@@ -237,7 +307,7 @@ class _NotesPageState extends State<NotesPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
         Text('笔记库', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 10),
         Row(children: [
@@ -319,7 +389,8 @@ class _NotesPageState extends State<NotesPage> {
 class SettingsPage extends StatefulWidget {
   final VoidCallback onChanged;
   final ValueChanged<bool> onTheme;
-  const SettingsPage({super.key, required this.onChanged, required this.onTheme});
+  final int rev;
+  const SettingsPage({super.key, required this.onChanged, required this.onTheme, this.rev = 0});
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -333,13 +404,18 @@ class _SettingsPageState extends State<SettingsPage> {
   final aiModel = TextEditingController();
   @override
   void initState() { super.initState(); _load(); }
+  @override
+  void didUpdateWidget(covariant SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rev != widget.rev) _load();
+  }
   Future<void> _load() async {
     ai = await AiConfig.load();
     final p = await SharedPreferences.getInstance();
     vibrate = p.getBool('vibrate') ?? true;
     darkMode = p.getBool('dark') ?? false;
     aiBase.text = ai.baseUrl; aiKey.text = ai.apiKey; aiModel.text = ai.model;
-    setState(() {});
+    if (mounted) setState(() {});
   }
   Future<void> _saveAi() async {
     ai.baseUrl = aiBase.text.trim(); ai.apiKey = aiKey.text.trim(); ai.model = aiModel.text.trim();
@@ -358,10 +434,10 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 96), children: [
+      body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
         Text('设置', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 10),
-        SwitchListTile(title: const Text('夜间深绿模式'), value: darkMode, onChanged: (v) async {
+        SwitchListTile(title: const Text('夜间模式（中性深灰护眼）'), value: darkMode, onChanged: (v) async {
           final p = await SharedPreferences.getInstance(); await p.setBool('dark', v);
           widget.onTheme(v); setState(() => darkMode = v);
         }),
