@@ -98,7 +98,7 @@ class DB {
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(join(dir, 'huixiang.db'), version: 4,
+    _db = await openDatabase(join(dir, 'huixiang.db'), version: 5,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
@@ -116,6 +116,8 @@ class DB {
           'taskId INTEGER, chunkId INTEGER, ord INTEGER)');
       await d.execute('CREATE TABLE catEcho(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'catId INTEGER, chunkId INTEGER, ord INTEGER)');
+      await d.execute('CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,'
+          'ts INTEGER, action TEXT, detail TEXT)');
       // 默认分类
       for (final n in ['每日定课', '工作', '生活', '购物']) {
         await d.insert('cats', Cat(name: n, ord: 0).toMap()..remove('id'));
@@ -138,6 +140,10 @@ class DB {
         await d.execute('ALTER TABLE tasks ADD COLUMN vibDurSec INTEGER DEFAULT -1');
         await d.execute('ALTER TABLE tasks ADD COLUMN leadMin INTEGER DEFAULT 0');
       }
+      if (oldV < 5) {
+        await d.execute('CREATE TABLE IF NOT EXISTS history('
+            'id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, action TEXT, detail TEXT)');
+      }
     });
     return _db!;
   }
@@ -149,10 +155,13 @@ class DB {
   }
   static Future<int> addCat(String name) async {
     final all = await cats();
-    return (await db).insert('cats', Cat(name: name, ord: all.length).toMap()..remove('id'));
+    final id = await (await db).insert('cats', Cat(name: name, ord: all.length).toMap()..remove('id'));
+    await logHistory('新建分类', '「$name」');
+    return id;
   }
   static Future<void> renameCat(int id, String name) async {
     await (await db).update('cats', {'name': name}, where: 'id=?', whereArgs: [id]);
+    await logHistory('重命名分类', '改为「$name」');
   }
   static Future<void> reorderCats(List<int> ids) async {
     final d = await db;
@@ -173,6 +182,21 @@ class DB {
         where: 'id=?', whereArgs: [id]);
   }
 
+  // ---- 改动历史（只记录，绝不外传） ----
+  static Future<void> logHistory(String action, String detail) async {
+    try {
+      await (await db).insert('history', {
+        'ts': DateTime.now().millisecondsSinceEpoch,
+        'action': action,
+        'detail': detail.length > 300 ? detail.substring(0, 300) : detail,
+      });
+    } catch (_) {}
+  }
+  static Future<List<Map<String, Object?>>> history({int limit = 500}) async =>
+      (await db).query('history', orderBy: 'ts DESC, id DESC', limit: limit);
+  static Future<void> clearHistory() async =>
+      (await db).delete('history');
+
   // ---- 任务 ----
   static Future<List<Task>> tasks({bool trash = false}) async {
     final r = await (await db).query('tasks', orderBy: 'dueMs IS NULL, dueMs, priority DESC, id');
@@ -180,18 +204,29 @@ class DB {
         ? t.deletedAtMs != null
         : t.deletedAtMs == null).toList();
   }
-  static Future<int> addTask(Task t) async =>
-      (await db).insert('tasks', t.toMap()..remove('id'));
-  static Future<void> updateTask(Task t) async =>
-      (await db).update('tasks', t.toMap(), where: 'id=?', whereArgs: [t.id]);
-  static Future<void> softDelTask(int id) async =>
-      (await db).update('tasks', {'deletedAtMs': DateTime.now().millisecondsSinceEpoch},
-          where: 'id=?', whereArgs: [id]);
-  static Future<void> restoreTask(int id) async =>
-      (await db).update('tasks', {'deletedAtMs': null}, where: 'id=?', whereArgs: [id]);
+  static Future<int> addTask(Task t, {bool log = true}) async {
+    final id = await (await db).insert('tasks', t.toMap()..remove('id'));
+    t.id = id;
+    if (log) await logHistory('新建', '「${t.title}」');
+    return id;
+  }
+  static Future<void> updateTask(Task t, {bool log = true}) async {
+    await (await db).update('tasks', t.toMap(), where: 'id=?', whereArgs: [t.id]);
+    if (log) await logHistory('修改', '「${t.title}」');
+  }
+  static Future<void> softDelTask(int id) async {
+    await (await db).update('tasks', {'deletedAtMs': DateTime.now().millisecondsSinceEpoch},
+        where: 'id=?', whereArgs: [id]);
+    await logHistory('删除(进回收站)', '任务 #$id');
+  }
+  static Future<void> restoreTask(int id) async {
+    await (await db).update('tasks', {'deletedAtMs': null}, where: 'id=?', whereArgs: [id]);
+    await logHistory('从回收站恢复', '任务 #$id');
+  }
   static Future<void> purgeTask(int id) async =>
       (await db).delete('tasks', where: 'id=?', whereArgs: [id]);
   static Future<void> toggleDone(Task t) async {
+    final wasDone = t.done;
     t.done = !t.done;
     t.doneAtMs = t.done ? DateTime.now().millisecondsSinceEpoch : null;
     if (t.done && t.repeat != 'none' && t.due != null) {
@@ -209,9 +244,10 @@ class DB {
           dueMs: next.millisecondsSinceEpoch, repeat: t.repeat,
           subs: t.subs.map((s) => SubItem(s.text)).toList(), color: t.color);
       t.repeat = 'none'; t.dueMs = null;
-      await addTask(nt);
+      await addTask(nt, log: false);
     }
-    await updateTask(t);
+    await updateTask(t, log: false);
+    await logHistory(wasDone ? '取消完成' : '完成', '「${t.title}」');
   }
 
   // ---- 笔记库 ----

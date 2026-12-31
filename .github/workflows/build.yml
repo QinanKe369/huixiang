@@ -64,6 +64,16 @@ jobs:
           # 双保险：MainActivity 绝不在锁屏页面上显示、绝不主动点亮锁屏
           if 'android:showWhenLocked' not in s:
               s = s.replace('android:exported="true"', 'android:exported="true" android:showWhenLocked="false" android:turnScreenOn="false"', 1)
+          # 桌面小组件（每日一句）Provider 声明
+          if 'HuixiangWidgetProvider' not in s:
+              import re as _re2
+              _m = _re2.search(r'android:name="\.MainActivity"', s)
+              _pkg = 'com.huixiang.huixiang'
+              if _m:
+                  pass
+              s = _re2.sub(r'(<application[^>]*>)', r'\1<receiver android:name="com.huixiang.huixiang.HuixiangWidgetProvider" android:exported="true">'
+                  r'<intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>'
+                  r'<meta-data android:name="android.appwidget.provider" android:resource="@xml/hx_widget_info" /></receiver>', s, count=1)
           open(p, 'w', encoding='utf-8').write(s)
           g = 'android/app/build.gradle'
           t = open(g, encoding='utf-8').read()
@@ -138,6 +148,10 @@ jobs:
                               stopLoop()
                               result.success(true)
                           }
+                          "updateWidget" -> {
+                              HuixiangWidgetProvider.refreshAll(this)
+                              result.success(true)
+                          }
                           else -> result.notImplemented()
                       }
                   }
@@ -209,6 +223,131 @@ jobs:
           import textwrap
           open(mf, 'w', encoding='utf-8').write(textwrap.dedent(kt))
           print('MainActivity.kt injected with hx/alert channel')
+
+          # 生成桌面小组件 Provider（每日一句：读 App 的 SharedPreferences，支持点「换一句」离线轮换候选池）
+          import os, textwrap as _tw
+          wdir = os.path.dirname(mf)
+          wkt = pkg_line + '''
+
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.widget.RemoteViews
+          import kotlin.random.Random
+
+          class HuixiangWidgetProvider : AppWidgetProvider() {
+              override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+                  for (id in appWidgetIds) updateOne(context, appWidgetManager, id)
+              }
+
+              override fun onReceive(context: Context, intent: Intent) {
+                  super.onReceive(context, intent)
+                  if (intent.action == ACTION_NEXT) {
+                      try {
+                          val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                          val poolStr = prefs.getString("flutter.widget_pool", null)
+                          val cur = prefs.getString("flutter.widget_cur", "") ?: ""
+                          if (!poolStr.isNullOrEmpty()) {
+                              val arr = org.json.JSONArray(poolStr)
+                              if (arr.length() > 0) {
+                                  var pick = cur
+                                  for (i in 0 until 12) {
+                                      val cand = arr.getString(Random.nextInt(arr.length()))
+                                      if (cand != cur || arr.length() == 1) { pick = cand; break }
+                                  }
+                                  prefs.edit().putString("flutter.widget_cur", pick).commit()
+                              }
+                          }
+                      } catch (_: Exception) {}
+                      val mgr = AppWidgetManager.getInstance(context)
+                      val ids = mgr.getAppWidgetIds(ComponentName(context, HuixiangWidgetProvider::class.java))
+                      for (id in ids) updateOne(context, mgr, id)
+                  }
+              }
+
+              companion object {
+                  const val ACTION_NEXT = "com.huixiang.huixiang.WIDGET_NEXT"
+
+                  fun refreshAll(context: Context) {
+                      try {
+                          val mgr = AppWidgetManager.getInstance(context)
+                          val ids = mgr.getAppWidgetIds(ComponentName(context, HuixiangWidgetProvider::class.java))
+                          for (id in ids) updateOne(context, mgr, id)
+                      } catch (_: Exception) {}
+                  }
+
+                  fun updateOne(context: Context, mgr: AppWidgetManager, id: Int) {
+                      val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                      val rawText = prefs.getString("flutter.widget_cur", "") ?: ""
+                      val text = if (rawText.isEmpty()) "长按桌面添加回响小组件，在设置页选一句每日一句" else rawText
+                      val src = prefs.getString("flutter.widget_src", "") ?: ""
+                      val views = RemoteViews(context.packageName, R.layout.hx_widget)
+                      views.setTextViewText(R.id.hx_text, text)
+                      views.setTextViewText(R.id.hx_src, src)
+                      val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                          (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+                      val nextIntent = Intent(context, HuixiangWidgetProvider::class.java).setAction(ACTION_NEXT)
+                      views.setOnClickPendingIntent(R.id.hx_btn_next, PendingIntent.getBroadcast(context, id, nextIntent, flags))
+                      val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                      if (launch != null) {
+                          views.setOnClickPendingIntent(R.id.hx_text, PendingIntent.getActivity(context, id, launch, flags))
+                      }
+                      mgr.updateAppWidget(id, views)
+                  }
+              }
+          }
+          '''
+          open(os.path.join(wdir, 'HuixiangWidgetProvider.kt'), 'w', encoding='utf-8').write(_tw.dedent(wkt))
+
+          res_dir = 'android/app/src/main/res'
+          os.makedirs(os.path.join(res_dir, 'layout'), exist_ok=True)
+          os.makedirs(os.path.join(res_dir, 'xml'), exist_ok=True)
+          os.makedirs(os.path.join(res_dir, 'drawable'), exist_ok=True)
+          open(os.path.join(res_dir, 'layout/hx_widget.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="vertical" android:background="@drawable/hx_widget_bg"
+              android:padding="14dp">
+              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:orientation="horizontal" android:gravity="center_vertical">
+                  <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                      android:text="回响 · 每日一句" android:textSize="12sp" android:textStyle="bold" android:textColor="#5B4B8A" />
+                  <TextView android:id="@+id/hx_btn_next" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:background="@drawable/hx_pill" android:text="换一句" android:textSize="11sp"
+                      android:textColor="#5B4B8A" android:paddingLeft="10dp" android:paddingRight="10dp"
+                      android:paddingTop="3dp" android:paddingBottom="3dp" />
+              </LinearLayout>
+              <TextView android:id="@+id/hx_text" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:layout_marginTop="8dp" android:textSize="15sp" android:textColor="#2E3A2E"
+                  android:maxLines="5" android:ellipsize="end" android:lineSpacingMultiplier="1.2" android:text="每日一句" />
+              <TextView android:id="@+id/hx_src" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:layout_marginTop="6dp" android:textSize="10sp" android:textColor="#7A887A"
+                  android:maxLines="1" android:ellipsize="end" />
+          </LinearLayout>
+          ''')
+          open(os.path.join(res_dir, 'xml/hx_widget_info.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="260dp" android:minHeight="110dp"
+              android:updatePeriodMillis="1800000" android:initialLayout="@layout/hx_widget"
+              android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" />
+          ''')
+          open(os.path.join(res_dir, 'drawable/hx_widget_bg.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#EDF3EA" />
+              <corners android:radius="18dp" />
+          </shape>
+          ''')
+          open(os.path.join(res_dir, 'drawable/hx_pill.xml'), 'w', encoding='utf-8').write('''<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#E4DEF5" />
+              <corners android:radius="12dp" />
+          </shape>
+          ''')
+          print('Widget provider + layouts generated')
           PY
           RES=android/app/src/main/res
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
