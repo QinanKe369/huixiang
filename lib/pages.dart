@@ -115,7 +115,7 @@ class _ListsPageState extends State<ListsPage> {
             onTap: () => Navigator.pop(context, 'rename')),
         ListTile(leading: Icon(Icons.notifications_active, color: Util.purple(context)),
             title: const Text('设置分类提醒音 / 振动'), onTap: () => Navigator.pop(context, 'alert')),
-        ListTile(leading: const Icon(Icons.swap_vert, color: Util.gold(context)),
+        ListTile(leading: Icon(Icons.swap_vert, color: Util.gold(context)),
             title: const Text('拖动调整分类顺序'), onTap: () => Navigator.pop(context, 'order')),
         ListTile(leading: Icon(Icons.delete, color: Util.red(context)),
             title: const Text('删除分类（其中任务移入「生活」）'), onTap: () => Navigator.pop(context, 'del')),
