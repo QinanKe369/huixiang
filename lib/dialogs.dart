@@ -27,6 +27,7 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   bool listening = false;
   List<Map<String, String>> aiDrafts = [];
   bool aiBusy = false;
+  bool saving = false; // 保存中：按钮转圈并禁止重复点击，避免重复录入
   ParsedInput? parsed;
 
   void _refreshParse() => setState(() => parsed = parseQuick(ctrl.text));
@@ -66,25 +67,40 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   }
 
   Future<void> _save() async {
-    if (aiDrafts.isNotEmpty) {
-      // 保存 AI 拆句草稿
-      for (final d in aiDrafts) {
-        final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
-        await DB.addTask(Task(title: p.title, catId: 0,
-            priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
-            repeat: p.repeat));
+    if (saving) return;
+    setState(() => saving = true);
+    try {
+      if (aiDrafts.isNotEmpty) {
+        // 保存 AI 拆句草稿
+        for (final d in aiDrafts) {
+          final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
+          await DB.addTask(Task(title: p.title, catId: 0,
+              priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
+              repeat: p.repeat));
+        }
+      } else {
+        final p = parseQuick(ctrl.text);
+        if (p.title.trim().isEmpty) {
+          setState(() => saving = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('先写点什么，再点保存')));
+          return;
+        }
+        await DB.addTask(Task(
+          title: p.title, catId: 0, priority: p.priority,
+          dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
+        ));
       }
-    } else {
-      final p = parseQuick(ctrl.text);
-      if (p.title.trim().isEmpty) return;
-      await DB.addTask(Task(
-        title: p.title, catId: 0, priority: p.priority,
-        dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
-      ));
+      widget.onChanged(); // 先通知首页刷新（此刻已写库）
+      if (!mounted) return;
+      Navigator.pop(context); // 关掉弹层，首页立刻出现新任务
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存失败：$e')));
+      }
     }
-    await rescheduleAll();
-    widget.onChanged();
-    if (mounted) Navigator.pop(context);
   }
 
   @override
@@ -119,8 +135,13 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
                   : const Icon(Icons.auto_awesome, size: 18),
                   label: const Text('AI 拆句'), onPressed: aiBusy ? null : _aiSplit)),
               const SizedBox(width: 8),
-              Expanded(child: FilledButton.icon(icon: const Icon(Icons.check, size: 18),
-                  label: const Text('保存'), onPressed: _save)),
+              Expanded(child: FilledButton.icon(
+                  icon: saving
+                      ? const SizedBox(width: 16, height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.check, size: 18),
+                  label: Text(saving ? '保存中…' : '保存'),
+                  onPressed: saving ? null : _save)),
             ]),
             if (aiDrafts.isNotEmpty) ...[
               const SizedBox(height: 8),
@@ -211,6 +232,26 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
     await DB.updateTask(t);
     Navigator.pop(context, true);
   }
+  Widget _colorDot(BuildContext context, int idx) {
+    final sel = t.color == idx;
+    final col = idx == 0
+        ? Theme.of(context).colorScheme.surfaceContainerHighest
+        : Util.taskColor(context, idx);
+    return Padding(padding: const EdgeInsets.only(right: 10), child: GestureDetector(
+      onTap: () => setState(() => t.color = idx),
+      child: Container(
+        width: 30, height: 30,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle, color: col,
+          border: Border.all(
+              color: sel ? Util.purple(context) : Colors.transparent, width: 2.5),
+        ),
+        child: idx == 0
+            ? Icon(Icons.block, size: 14, color: Util.ink2(context))
+            : (sel ? const Icon(Icons.check, size: 16, color: Colors.white) : null),
+      ),
+    ));
+  }
   @override
   Widget build(BuildContext context) {
     return Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -220,6 +261,13 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                 decoration: const InputDecoration(labelText: '标题')),
             TextField(controller: noteCtrl, maxLines: 3, minLines: 1,
                 decoration: const InputDecoration(labelText: '备注')),
+            const SizedBox(height: 10),
+            Text('任务颜色（在列表左侧显示色条）',
+                style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+            const SizedBox(height: 6),
+            Row(children: [
+              for (var i = 0; i <= Util.taskPalette.length; i++) _colorDot(context, i),
+            ]),
             const SizedBox(height: 10),
             Wrap(spacing: 8, children: [
               // 分类
