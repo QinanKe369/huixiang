@@ -443,6 +443,7 @@ class _SettingsPageState extends State<SettingsPage> {
   AiConfig ai = AiConfig();
   bool vibrate = true;
   bool darkMode = false;
+  String schedLog = '加载中…';
   final aiBase = TextEditingController();
   final aiKey = TextEditingController();
   final aiModel = TextEditingController();
@@ -453,12 +454,28 @@ class _SettingsPageState extends State<SettingsPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.rev != widget.rev) _load();
   }
+  Future<void> _refreshLog() async {
+    final l = await lastSchedLog();
+    if (mounted) setState(() => schedLog = l);
+  }
+  Future<void> _runTest(Future<String> Function() fn) async {
+    try {
+      final msg = await fn();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('测试失败：$e')));
+    }
+    await _refreshLog();
+  }
   Future<void> _load() async {
     ai = await AiConfig.load();
     final p = await SharedPreferences.getInstance();
     vibrate = p.getBool('vibrate') ?? true;
     darkMode = p.getBool('dark') ?? false;
     aiBase.text = ai.baseUrl; aiKey.text = ai.apiKey; aiModel.text = ai.model;
+    schedLog = await lastSchedLog();
     if (mounted) setState(() {});
   }
   Future<void> _saveAi() async {
@@ -508,49 +525,38 @@ class _SettingsPageState extends State<SettingsPage> {
           margin: const EdgeInsets.symmetric(vertical: 6),
           child: Padding(padding: const EdgeInsets.all(12), child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text('提醒自检（重要：不响先来这儿测）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.ink(context))),
-              const SizedBox(height: 4),
-              Text('先点「10秒后测试振动」，然后退回手机桌面或锁屏等待，看会不会震动。',
-                  style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.5)),
+              Text('提醒自检（按顺序点①②③，结果会直接显示）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.ink(context))),
               const SizedBox(height: 8),
-              Row(children: [
-                Expanded(child: OutlinedButton(onPressed: () async {
-                  try {
-                    await testNotifyAfter(10, vibrateOnly: true);
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已排 10 秒后的振动测试，现在请退回手机桌面等 10 秒')));
-                  } catch (e) {
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('测试排程失败：$e')));
-                  }
-                }, child: const Text('10秒后测试振动'))),
-                const SizedBox(width: 8),
-                Expanded(child: OutlinedButton(onPressed: () async {
-                  try {
-                    await testNotifyAfter(10, vibrateOnly: false);
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已排 10 秒后的响铃+振动测试，请退回手机桌面等待')));
-                  } catch (e) {
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('测试排程失败：$e')));
-                  }
-                }, child: const Text('10秒测试铃声'))),
-              ]),
-              TextButton(onPressed: () async {
+              FilledButton(onPressed: () => _runTest(() => showTestNow(vibrateOnly: true)),
+                  child: const Text('① 立刻发一条振动通知（不等，现在就看）')),
+              const SizedBox(height: 6),
+              OutlinedButton(onPressed: () => _runTest(() => testNotifyAfter(15, vibrateOnly: true)),
+                  child: const Text('② 15秒后用精确闹钟再测一次（退回桌面等）')),
+              const SizedBox(height: 6),
+              OutlinedButton(onPressed: () async {
                 final ok = await requestAllNotifyPermissions();
+                final st = await notifyStatus();
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                    content: Text(ok ? '通知与精确闹钟权限已就绪' : '有权限未授予，请按下方小米设置步骤手动开启')));
-              }, child: const Text('检查并申请通知/精确闹钟权限')),
-              Divider(height: 18),
+                    content: Text('通知权限:${st['enabled'] == true ? '已开' : '未开'}  精确闹钟权限:${st['exact'] == true ? '已开' : '未开'}'),
+                    duration: const Duration(seconds: 4)));
+              }, child: const Text('③ 申请通知权限 + 精确闹钟权限')),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8)),
+                child: Text('最近排程结果：\n$schedLog',
+                    style: TextStyle(fontSize: 11, color: Util.ink(context), height: 1.5)),
+              ),
+              const SizedBox(height: 8),
               Text(
-                '若测试也不响，请按小米系统设置检查（缺一不可）：\n'
-                '① 手机「设置 → 应用管理 → 回响 → 通知管理」：总开关打开，提醒分类设为「重要」\n'
-                '② 同页面「省电策略」选「无限制」；「自启动管理」里打开回响\n'
-                '③ 手机「设置 → 应用 → 特殊应用权限 → 闹钟和提醒」里允许回响\n'
-                '④ 提醒时别开「勿扰模式」，振动强度在系统声音设置里不要调到 0',
+                '华为 Mate 30 后台限制（必须手动放行，否则定时唤醒会被系统拦住）：\n'
+                '①「设置 → 应用和服务 → 应用启动管理」→ 找到回响 → 关掉「自动管理」，三个开关（自启动/关联启动/后台活动）全勾上\n'
+                '②「设置 → 应用和服务 → 特殊应用权限（或电池优化）」→ 找到回响 → 电池优化选「不优化」；「闹钟和提醒」里允许回响\n'
+                '③「设置 → 应用管理 → 回响 → 通知管理」允许通知，「回响·xxx」分类里振动打开、重要性选「重要」\n'
+                '④ 先不用锁屏，退回桌面等；若①②都不到通知，是通知权限或渠道被系统关了，到手机通知管理里手动开',
                 style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.6)),
             ]))),
         const Divider(height: 24),
