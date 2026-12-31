@@ -113,6 +113,14 @@ class DB {
   static Future<void> renameCat(int id, String name) async {
     await (await db).update('cats', {'name': name}, where: 'id=?', whereArgs: [id]);
   }
+  static Future<void> reorderCats(List<int> ids) async {
+    final d = await db;
+    final batch = (await d).batch();
+    for (var i = 0; i < ids.length; i++) {
+      batch.update('cats', {'ord': i}, where: 'id=?', whereArgs: [ids[i]]);
+    }
+    await batch.commit();
+  }
   static Future<void> delCat(int id, int fallbackCatId) async {
     final d = await db;
     await d.update('tasks', {'catId': fallbackCatId}, where: 'catId=?', whereArgs: [id]);
