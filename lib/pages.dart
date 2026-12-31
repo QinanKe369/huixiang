@@ -210,7 +210,7 @@ class _TodayPageState extends State<TodayPage> {
             Row(children: [
               Expanded(child: TextField(
                 controller: flashCtrl, minLines: 1, maxLines: 2,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   isDense: true, hintText: flashToNote ? '写进笔记库「闪念笔记」…' : '随手写一句，自动挂任务或分类…',
                   border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 9)),
                 onSubmitted: (_) => _runFlash(),
