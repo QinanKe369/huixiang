@@ -78,6 +78,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   int page = 0; // 导航槽位：0 今天 1 清单 2 中央＋ 3 笔记库 4 设置
   int rev = 0; // 数据版本号：数据一变 +1，各页在 didUpdateWidget 里重新读库 → 立刻刷新
+  int curCatId = 0; // 清单页当前选中的分类，供中央 ＋ 默认归入该分类
   bool _animating = false;
   final _pc = PageController();
 
@@ -87,7 +88,10 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> _goto(int slot) async {
-    if (slot == 2) { openQuickAdd(context, reload); return; }
+    if (slot == 2) {
+      openQuickAdd(context, reload, initialCatId: curCatId > 0 ? curCatId : null);
+      return;
+    }
     if (page == slot) return;
     final p = slot <= 1 ? slot : slot - 1; // 槽位 → 页序号(0..3)
     setState(() => page = slot);
@@ -112,7 +116,7 @@ class _HomeState extends State<Home> {
         },
         children: [
           TodayPage(onChanged: reload, rev: rev),
-          ListsPage(onChanged: reload, rev: rev),
+          ListsPage(onChanged: reload, rev: rev, onSelCat: (id) => curCatId = id),
           NotesPage(onChanged: reload, rev: rev),
           SettingsPage(onChanged: reload, rev: rev, onTheme: widget.onThemeChanged),
         ],
@@ -121,7 +125,7 @@ class _HomeState extends State<Home> {
     );
   }
 
-  // 底部导航：栏内四个图标按内嵌加号居中排布；加号半嵌进栏里（带一圈卡槽色边）
+  // 底部导航：五个槽位同一行等分，加号完全内嵌在栏内，和其他图标同一水平线，绝不凸出
   Widget _bottomBar(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final inset = MediaQuery.of(context).padding.bottom;
@@ -130,53 +134,36 @@ class _HomeState extends State<Home> {
       final col = on ? cs.primary : cs.onSurfaceVariant;
       return Expanded(child: InkWell(
         onTap: () => _goto(slot),
-        child: Column(mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 22, color: col),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 24, color: col),
           const SizedBox(height: 2),
           Text(label, style: TextStyle(fontSize: 11, color: col,
               fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
         ]),
       ));
     }
-    return SizedBox(
-      height: 94 + inset,
-      child: Stack(clipBehavior: Clip.none, children: [
-        Positioned(left: 0, right: 0, top: 26, bottom: 0, child: Material(
-          color: cs.surface,
-          elevation: 8,
-          shadowColor: Colors.black26,
-          child: Padding(padding: EdgeInsets.only(bottom: inset), child: Row(children: [
-            item(0, Icons.today_outlined, '今天'),
-            item(1, Icons.list_alt_outlined, '清单'),
-            const Expanded(child: SizedBox()),
-            item(3, Icons.auto_stories_outlined, '笔记库'),
-            item(4, Icons.settings_outlined, '设置'),
-          ])),
-        )),
-        Positioned(top: 0, left: 0, right: 0, child: Center(child: _centerAdd(context))),
-      ]),
-    );
-  }
-
-  Widget _centerAdd(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: () => _goto(2),
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        width: 62, height: 62,
-        padding: const EdgeInsets.all(5),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle, color: cs.surface,
-          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.22),
-              blurRadius: 8, offset: const Offset(0, 3))],
-        ),
-        child: DecoratedBox(
-          decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary),
-          child: const Icon(Icons.add, color: Colors.white, size: 28),
-        ),
+    return Container(
+      height: 68 + inset,
+      decoration: BoxDecoration(
+        color: cs.surface,
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 8)],
       ),
+      padding: EdgeInsets.only(bottom: inset),
+      child: Row(children: [
+        item(0, Icons.today_outlined, '今天'),
+        item(1, Icons.list_alt_outlined, '清单'),
+        Expanded(child: Center(child: GestureDetector(
+          onTap: () => _goto(2),
+          child: Container(
+            width: 46, height: 46,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary),
+            child: const Icon(Icons.add, color: Colors.white, size: 26),
+          ),
+        ))),
+        item(3, Icons.auto_stories_outlined, '笔记库'),
+        item(4, Icons.settings_outlined, '设置'),
+      ]),
     );
   }
 }
