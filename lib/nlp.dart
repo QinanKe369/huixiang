@@ -37,23 +37,24 @@ ParsedInput parseQuick(String raw, {DateTime? now}) {
 
   // 日期基础：起点
   DateTime day = DateTime(n.year, n.month, n.day);
+  bool hasDate = false; // 是否明确提到了日期词（修 bug：不能用 identical 比较新构造的 DateTime）
   if (RegExp('明早|明天早上|明天上午').hasMatch(s)) {
-    day = day.add(const Duration(days: 1)); chips.add('明天');
+    day = day.add(const Duration(days: 1)); chips.add('明天'); hasDate = true;
     s = s.replaceAll(RegExp('明早|明天早上|明天上午'), '');
   } else if (RegExp('明晚|明天下午').hasMatch(s)) {
-    day = day.add(const Duration(days: 1)); chips.add('明天');
+    day = day.add(const Duration(days: 1)); chips.add('明天'); hasDate = true;
     s = s.replaceAll(RegExp('明晚|明天下午'), '');
   } else if (RegExp('明天').hasMatch(s)) {
-    day = day.add(const Duration(days: 1)); chips.add('明天');
+    day = day.add(const Duration(days: 1)); chips.add('明天'); hasDate = true;
     s = s.replaceAll('明天', '');
-  } else if (RegExp('后天').hasMatch(s)) {
-    day = day.add(const Duration(days: 2)); chips.add('后天');
-    s = s.replaceAll('后天', '');
   } else if (RegExp('大后天').hasMatch(s)) {
-    day = day.add(const Duration(days: 3)); chips.add('大后天');
+    day = day.add(const Duration(days: 3)); chips.add('大后天'); hasDate = true;
     s = s.replaceAll('大后天', '');
+  } else if (RegExp('后天').hasMatch(s)) {
+    day = day.add(const Duration(days: 2)); chips.add('后天'); hasDate = true;
+    s = s.replaceAll('后天', '');
   } else if (RegExp('今天|今晚').hasMatch(s)) {
-    chips.add('今天'); s = s.replaceAll(RegExp('今天|今晚'), '');
+    chips.add('今天'); hasDate = true; s = s.replaceAll(RegExp('今天|今晚'), '');
   }
 
   // 星期
@@ -61,7 +62,7 @@ ParsedInput parseQuick(String raw, {DateTime? now}) {
     if (s.contains(e.key)) {
       final diff = (e.value - day.weekday + 7) % 7;
       day = day.add(Duration(days: diff == 0 ? 7 : diff));
-      chips.add(e.key);
+      chips.add(e.key); hasDate = true;
       s = s.replaceAll(e.key, '');
       break;
     }
@@ -72,7 +73,7 @@ ParsedInput parseQuick(String raw, {DateTime? now}) {
   if (md != null) {
     var dt = DateTime(n.year, int.parse(md.group(1)!), int.parse(md.group(2)!));
     if (dt.isBefore(day)) dt = DateTime(n.year + 1, dt.month, dt.day);
-    day = dt; chips.add('${md.group(1)}月${md.group(2)}日');
+    day = dt; chips.add('${md.group(1)}月${md.group(2)}日'); hasDate = true;
     s = s.replaceAll(md.group(0)!, '');
   }
 
@@ -90,7 +91,7 @@ ParsedInput parseQuick(String raw, {DateTime? now}) {
     } else if (hh <= 8 && period == null && RegExp('早|上午').hasMatch(raw)) {
       // 保持原值
     }
-    if (hh >= 0 && hh <= 24) {
+    if (hh >= 0 && hh < 24) {
       s = s.replaceFirst(t1.group(0)!, '');
     } else {
       hh = null;
@@ -98,9 +99,15 @@ ParsedInput parseQuick(String raw, {DateTime? now}) {
   }
 
   if (hh != null) {
-    due = DateTime(day.year, day.month, day.day, hh, mm);
+    var d = DateTime(day.year, day.month, day.day, hh, mm);
+    // 只说了时间点（没写哪天）且今天这个点已过 → 自动顺延到明天同一时刻
+    if (!hasDate && d.isBefore(n)) {
+      d = d.add(const Duration(days: 1));
+      chips.add('明天');
+    }
+    due = d;
     chips.add('时间 ${hh.toString().padLeft(2, '0')}:${mm.toString().padLeft(2, '0')}');
-  } else if (!identical(day, DateTime(n.year, n.month, n.day)) || chips.any((c) => c == '明天' || c == '后天' || c == '今天')) {
+  } else if (hasDate) {
     due = DateTime(day.year, day.month, day.day, 9, 0); // 只有日期时默认早上9点
   }
 

@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'data.dart';
 import 'echo.dart';
+import 'sidebar.dart';
 
 final plugin = FlutterLocalNotificationsPlugin();
 
@@ -338,6 +339,7 @@ Future<String> scheduleTask(Task t, {String? body}) async {
 Future<void> cancelTaskNotifications(int taskId) async {
   try {
     await stopForegroundAlert();
+    await cancelNativeAlarm(taskId); // 同步取消原生侧边速记排的闹钟
     await plugin.cancel(taskId);
     await plugin.cancel(50000000 + taskId);
     await plugin.cancel(70000000 + taskId);
@@ -357,6 +359,7 @@ Future<void> snoozeTask10Min(Task t) async {
 }
 
 // 应用启动 / 数据变化后：重排全部未完成任务的提醒（含补提醒与提前提醒）
+// 注意：侧边速记里带时间录入的任务由原生闹钟直接接管（不开 App 也能准点震），这里同步并跳过，绝不重复响两次。
 Future<void> rescheduleAll() async {
   try { await plugin.cancelAll(); } catch (_) {}
   List<Task> tasks;
@@ -365,9 +368,15 @@ Future<void> rescheduleAll() async {
     tasks = await DB.tasks();
     cats = await DB.cats();
   } catch (_) { return; }
+  final nativeCandidates = <Map<String, dynamic>>[];
+  for (final t in tasks) {
+    if (t.id != null && t.dueMs != null) nativeCandidates.add({'id': t.id, 'dueMs': t.dueMs});
+  }
+  final nativeIds = await syncNativeAlarms(nativeCandidates);
   int scheduled = 0;
   String lastResult = '';
   for (final t in tasks) {
+    if (nativeIds.contains(t.id)) continue;
     if (t.due == null || t.done || t.deletedAtMs != null) continue;
     if (t.due!.isBefore(DateTime.now())) continue;
     Cat? cat;

@@ -70,7 +70,7 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   int page = 0; // 槽位：0 今天 1 清单 2 中央＋ 3 笔记库 4 设置
   int rev = 0;
   int? explicitCatId; // 用户在清单页明确点选的分类；null = 全部或未点选
@@ -83,6 +83,7 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     onForegroundResponse = _onNotifResponse;
     // 前台定时器：仅在使用手机/停留在 App 内时运行 → 到点直接弹全屏强提醒
     _tick = Timer.periodic(const Duration(seconds: 5), (_) => _checkDueRounds());
@@ -90,7 +91,17 @@ class _HomeState extends State<Home> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从侧边栏/通知栏速记完回到 App：立即重读数据库刷新所有页面，并同步闹钟
+    if (state == AppLifecycleState.resumed) {
+      reload();
+      _checkDueRounds();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (onForegroundResponse == _onNotifResponse) onForegroundResponse = null;
     _tick?.cancel();
     stopForegroundAlert();

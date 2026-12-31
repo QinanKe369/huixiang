@@ -11,6 +11,7 @@ import 'dialogs.dart';
 import 'util.dart';
 import 'flash.dart';
 import 'widget_quote.dart';
+import 'sidebar.dart';
 
 class TodayPage extends StatefulWidget {
   final VoidCallback onChanged;
@@ -181,7 +182,7 @@ class _TodayPageState extends State<TodayPage> {
               ),
             ]),
             Padding(padding: const EdgeInsets.only(top: 4),
-              child: Text('相关的话会挂到现有任务子项下，其余按意思放进对应分类；放错可点「撤销」。',
+              child: Text('相关的话会挂到现有任务子项下，其余按意思放进对应分类；去「设置 → 闪念胶囊」可开屏幕侧边把手，不开 App 也能记。',
                   style: TextStyle(fontSize: 10, color: Util.ink2(context)))),
           ],
         )),
@@ -644,6 +645,9 @@ class _SettingsPageState extends State<SettingsPage> {
   int vibOnMs = 1000, vibOffMs = 500, vibDurSec = 60, vibGapMin = 2, vibMaxExtra = 2;
   bool strongAlert = true;
   bool previewing = false;
+  bool ovCanDraw = false, ovRunning = false, ovEnabled = false, ovHandle = true, ovQuickBar = true, ovAutoClose = false, ovMic = false;
+  int ovSide = 0;
+  double ovAlpha = 0.86;
   final aiBase = TextEditingController();
   final aiKey = TextEditingController();
   final aiModel = TextEditingController();
@@ -683,7 +687,176 @@ class _SettingsPageState extends State<SettingsPage> {
     aiBase.text = ai.baseUrl; aiKey.text = ai.apiKey; aiModel.text = ai.model;
     schedLog = await lastSchedLog();
     try { final q = await currentWidgetQuote(); wQuote = q[0]; wSrc = q[1]; } catch (_) {}
+    await _loadOv();
     if (mounted) setState(() {});
+  }
+  Future<void> _loadOv() async {
+    final s = await getOverlayState();
+    if (!mounted) return;
+    setState(() {
+      ovCanDraw = s['canOverlay'] == true;
+      ovRunning = s['running'] == true;
+      ovEnabled = s['enabled'] == true;
+      ovHandle = s['handleEnabled'] != false;
+      ovQuickBar = s['quickBarEnabled'] != false;
+      ovAutoClose = s['autoClose'] == true;
+      ovMic = s['micGranted'] == true;
+      ovSide = (s['side'] as num?)?.toInt() ?? 0;
+      ovAlpha = (s['alpha'] as num?)?.toDouble() ?? 0.86;
+    });
+  }
+  Future<void> _applyOv(Map<String, dynamic> patch) async {
+    final ok = await setOverlayConfig(patch);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('侧边栏设置保存失败')));
+    }
+    await _loadOv();
+  }
+  void _showOvGuide() {
+    showDialog(context: context, builder: (_) => AlertDialog(
+      title: const Text('闪念胶囊怎么用 & 华为保活'),
+      content: SingleChildScrollView(child: Text(
+        '【日常用法】\n'
+        '1. 开好后屏幕侧边会出现紫色小胶囊「闪记」（可按住上下拖到顺手位置）。\n'
+        '2. 在别的 App 里想起什么，点一下它 → 弹出录入框 → 打字或点「语音」说话 → 点「存」（或键盘发送）。\n'
+        '3. 它自动归位：像某条已有任务就挂它的子任务；像某分类就进该分类；拿不准进「未分类」，绝不乱塞每日定课。带「晚上10点…」等时间的会建成带原生闹钟的提醒任务。\n'
+        '4. 下面的小胶囊点「改归位」能手动换分类，点「撤销」能撤回这次归位（新建任务进回收站可恢复）。\n'
+        '5. 点面板外任意地方或「收起」关闭面板；默认连续记不收起，可在设置改成自动收起。\n\n'
+        '【通知栏双保险】\n'
+        '下拉通知栏找到「回响 · 闪念速记」→ 展开点「写一句」→ 直接打字发送，连面板都不用开；点通知正文可直接弹出录入面板。\n\n'
+        '【华为 Mate 30 必做保活（防把手消失）】\n'
+        '① 最近任务界面下拉卡片给「回响」加锁。\n'
+        '② 设置 → 应用和服务 → 应用启动管理 → 回响 → 关闭「自动管理」→ 自启动/关联启动/后台活动 全勾。\n'
+        '③ 电池优化里把回响设为「不允许 / 不优化」（下面按钮可直达）。\n'
+        '④ 万一哪天把手被系统清了：重开一次回响会自动恢复，通知栏速记条也可用。\n\n'
+        '【隐私】熄屏或锁屏时把手和面板都会自动隐藏，不弹窗、不在锁屏显示任何内容。',
+        style: const TextStyle(fontSize: 12, height: 1.5))),
+      actions: [
+        TextButton(onPressed: () async { await openBatterySettings(); }, child: const Text('去电池设置')),
+        TextButton(onPressed: () async { await openAppDetailsSettings(); }, child: const Text('应用详情')),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('知道了')),
+      ],
+    ));
+  }
+  Widget _buildFlashSidebarCard() {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      child: Padding(padding: const EdgeInsets.all(12), child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Icon(Icons.bolt, size: 20, color: Util.purple(context)),
+            const SizedBox(width: 6),
+            Expanded(child: Text('闪念胶囊 · 侧边栏速记', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Util.ink(context)))),
+            TextButton(onPressed: _showOvGuide, child: const Text('用法说明', style: TextStyle(fontSize: 11))),
+          ]),
+          Text('不用打开 App：屏幕边缘的胶囊把手或下拉通知栏随时记，录完自动归位到笔记任务体系并写历史。',
+              style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.4)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
+            child: Text(
+              '悬浮窗权限：${ovCanDraw ? "已开" : "未开"}    侧边服务：${ovRunning ? "运行中" : "未运行"}    麦克风：${ovMic ? "已开" : "未开"}',
+              style: TextStyle(fontSize: 11, color: Util.ink(context))),
+          ),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(child: OutlinedButton.icon(
+              icon: const Icon(Icons.open_in_new, size: 15),
+              label: Text(ovCanDraw ? '重设悬浮窗权限' : '① 去开悬浮窗权限', style: const TextStyle(fontSize: 12)),
+              onPressed: () async {
+                await openOverlaySettings();
+                await Future.delayed(const Duration(milliseconds: 600));
+                await _loadOv();
+              },
+            )),
+            const SizedBox(width: 6),
+            Expanded(child: OutlinedButton(
+              onPressed: () async {
+                await ensureMicPermission();
+                await _loadOv();
+              },
+              child: Text(ovMic ? '麦克风已授权' : '授权麦克风', style: const TextStyle(fontSize: 12)),
+            )),
+          ]),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('开启闪念胶囊速记（侧边把手 + 通知栏）', style: TextStyle(fontSize: 13)),
+            subtitle: Text(ovEnabled
+                ? '已开启：在桌面或其他 App 上点侧边紫色「闪记」胶囊试试'
+                : '开启时会引导悬浮窗权限；服务常驻一条低调通知作速记兜底',
+                style: const TextStyle(fontSize: 11)),
+            value: ovEnabled,
+            onChanged: (v) async {
+              await _applyOv({'enabled': v});
+              if (v) {
+                if (!ovCanDraw) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('请把回响的「悬浮窗 / 在其他应用上层显示」权限打开，返回后把手自动出现'),
+                    duration: Duration(seconds: 5)));
+                  await openOverlaySettings();
+                } else {
+                  await showOverlayPanelNow();
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('侧边把手已开启！已为你弹出一次测试面板，点外面收起即可')));
+                }
+              }
+            },
+          ),
+          if (ovEnabled) ...[
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('显示屏幕边缘胶囊把手', style: TextStyle(fontSize: 13)),
+              value: ovHandle,
+              onChanged: (v) => _applyOv({'handleEnabled': v}),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('通知栏「写一句」下拉直接录入', style: TextStyle(fontSize: 13)),
+              subtitle: const Text('不怕侧边把手被系统清理，下拉通知直接打字发送自动归位', style: TextStyle(fontSize: 11)),
+              value: ovQuickBar,
+              onChanged: (v) => _applyOv({'quickBarEnabled': v}),
+            ),
+            Text('把手贴哪边', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+            Wrap(spacing: 6, children: [
+              ChoiceChip(label: const Text('屏幕右侧', style: TextStyle(fontSize: 11)), selected: ovSide == 0,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => _applyOv({'side': 0})),
+              ChoiceChip(label: const Text('屏幕左侧', style: TextStyle(fontSize: 11)), selected: ovSide == 1,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => _applyOv({'side': 1})),
+            ]),
+            const SizedBox(height: 6),
+            Text('把手明显程度（也可按住把手上下拖动位置）', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+            Wrap(spacing: 6, children: [
+              ChoiceChip(label: const Text('半透低调', style: TextStyle(fontSize: 11)), selected: (ovAlpha - 0.5).abs() < 0.05,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => _applyOv({'alpha': 0.5})),
+              ChoiceChip(label: const Text('适中', style: TextStyle(fontSize: 11)), selected: (ovAlpha - 0.72).abs() < 0.06,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => _applyOv({'alpha': 0.72})),
+              ChoiceChip(label: const Text('醒目', style: TextStyle(fontSize: 11)), selected: ovAlpha >= 0.85,
+                  visualDensity: VisualDensity.compact, onSelected: (_) => _applyOv({'alpha': 0.88})),
+            ]),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('每存一条后自动收起面板', style: TextStyle(fontSize: 13)),
+              subtitle: const Text('默认关：方便一口气连记好几条；关闭时点面板外任意处也能收起', style: TextStyle(fontSize: 11)),
+              value: ovAutoClose,
+              onChanged: (v) => _applyOv({'autoClose': v}),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.bolt, size: 16),
+              label: const Text('立刻弹出一次速记面板（测试）'),
+              onPressed: () async {
+                if (!ovCanDraw) {
+                  await openOverlaySettings();
+                  return;
+                }
+                await showOverlayPanelNow();
+              },
+            ),
+          ],
+        ])),
+    );
   }
   Future<void> _saveAi() async {
     ai.baseUrl = aiBase.text.trim(); ai.apiKey = aiKey.text.trim(); ai.model = aiModel.text.trim();
@@ -721,6 +894,7 @@ class _SettingsPageState extends State<SettingsPage> {
             setState(() => strongAlert = v);
           },
         ),
+        _buildFlashSidebarCard(),
         Card(
           margin: const EdgeInsets.symmetric(vertical: 6),
           child: Padding(padding: const EdgeInsets.all(12), child: Column(
