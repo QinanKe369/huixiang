@@ -1,12 +1,33 @@
 // util.dart —— 通用小工具
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'data.dart';
 import 'notif.dart';
 import 'dialogs.dart';
 import 'pages.dart';
+
+// 把选中的音频复制进 App 专属目录（App 卸载前一直在，系统播提醒音时可读）
+Future<String?> stashAudio(String? pickedPath) async {
+  if (pickedPath == null || pickedPath.isEmpty) return null;
+  final src = File(pickedPath);
+  if (!src.existsSync()) return pickedPath;
+  try {
+    final ext = p.extension(pickedPath).isEmpty ? '.audio' : p.extension(pickedPath);
+    final base = await getExternalStorageDirectory();
+    final dir = Directory(p.join(base!.path, 'sounds'));
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final dest = p.join(dir.path, 'cat_${DateTime.now().millisecondsSinceEpoch}$ext');
+    await src.copy(dest);
+    return dest;
+  } catch (_) {
+    return pickedPath;
+  }
+}
 
 class Util {
   static Color ink(BuildContext c) => Theme.of(c).colorScheme.onSurface;
@@ -101,8 +122,27 @@ class _CatAlertSheet extends StatefulWidget {
 
 class _CatAlertSheetState extends State<_CatAlertSheet> {
   late Cat c = widget.cat;
+  final player = AudioPlayer();
+  String? previewing;
+
+  @override
+  void dispose() { player.dispose(); super.dispose(); }
+
+  Future<void> _togglePreview() async {
+    final path = c.soundPath;
+    if (path == null || path.isEmpty) return;
+    if (previewing == path) {
+      await player.stop();
+      setState(() => previewing = null);
+    } else {
+      await player.play(DeviceFile(path));
+      setState(() => previewing = path);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final hasSound = c.soundPath != null && c.soundPath!.isNotEmpty;
     return SafeArea(child: Padding(padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom),
         child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
@@ -117,23 +157,74 @@ class _CatAlertSheetState extends State<_CatAlertSheet> {
           const Divider(height: 20),
           ListTile(
             leading: const Icon(Icons.music_note),
-            title: const Text('提醒音（本地音频）'),
-            subtitle: Text(c.soundPath == null || c.soundPath!.isEmpty ? '默认系统提示音' : '已设置本地音频'),
-            trailing: c.soundPath != null && c.soundPath!.isNotEmpty
-                ? TextButton(child: const Text('清除'), onPressed: () => setState(() => c.soundPath = null))
-                : null,
+            title: const Text('提醒音（本地音频，如念佛音频/音乐）'),
+            subtitle: Text(hasSound ? c.soundPath!.split('/').last : '默认系统提示音'),
+            trailing: hasSound ? Row(mainAxisSize: MainAxisSize.min, children: [
+              IconButton(
+                icon: Icon(previewing == c.soundPath ? Icons.stop : Icons.play_arrow,
+                    color: Util.purple(context)),
+                tooltip: previewing == c.soundPath ? '停止' : '试听',
+                onPressed: _togglePreview,
+              ),
+              TextButton(child: const Text('清除'), onPressed: () async {
+                await player.stop(); setState(() { previewing = null; c.soundPath = null; });
+              }),
+            ]) : null,
             onTap: () async {
               // 用系统文件选择：选音频文件（mp3/m4a/ogg）
               final picked = await pickAudioPath();
-              if (picked != null) setState(() => c.soundPath = picked);
+              if (picked != null) setState(() { previewing = null; c.soundPath = picked; });
             },
           ),
           const SizedBox(height: 8),
           FilledButton(onPressed: () async {
-            await DB.setCatAlert(c.id!, c.soundPath, c.vibrate);
+            final stashed = await stashAudio(c.soundPath);
+            await DB.setCatAlert(c.id!, stashed, c.vibrate);
             await rescheduleAll();
             if (context.mounted) Navigator.pop(context);
           }, child: const Text('保存')),
         ])));
+  }
+}
+
+// 分类顺序拖动排序页
+class CategoryOrderPage extends StatefulWidget {
+  const CategoryOrderPage({super.key});
+  @override
+  State<CategoryOrderPage> createState() => _CategoryOrderPageState();
+}
+
+class _CategoryOrderPageState extends State<CategoryOrderPage> {
+  List<Cat> cats = [];
+  @override
+  void initState() { super.initState(); _load(); }
+  Future<void> _load() async { cats = await DB.cats(); setState(() {}); }
+  Future<void> _onReorder(int oldI, int newI) async {
+    if (newI > oldI) newI -= 1;
+    final moved = cats.removeAt(oldI);
+    cats.insert(newI, moved);
+    setState(() {});
+    await DB.reorderCats(cats.map((c) => c.id!).toList());
+  }
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('拖动调整分类顺序')),
+      body: ReorderableListView(
+        header: Padding(padding: const EdgeInsets.all(14), child: Text(
+          '按住分类拖动到想要的位置，松手即保存。上面的分类在「今天」里排前面。',
+          style: TextStyle(color: Util.ink2(context), fontSize: 13))),
+        children: [
+          for (final c in cats) ListTile(
+            key: ValueKey(c.id),
+            leading: const Icon(Icons.drag_handle),
+            title: Text(c.name),
+            trailing: c.soundPath != null && c.soundPath!.isNotEmpty
+                ? const Icon(Icons.music_note, size: 18) : null,
+          ),
+        ],
+        onReorder: _onReorder,
+      ),
+    );
   }
 }
