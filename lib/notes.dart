@@ -51,7 +51,7 @@ Future<int> importTxt(String path, int groupId) async {
   } catch (_) {
     text = gbk.decode(bytes);
   }
-  final name = path.split(Platform.pathSeparator).last;
+  final name = path.split(RegExp(r'[\\/]')).last;
   final docId = await DB.addDoc(name);
   final chunks = splitIntoChunks(text);
   var ord = 0;

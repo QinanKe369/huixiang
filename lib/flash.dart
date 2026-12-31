@@ -1,15 +1,75 @@
-// flash.dart —— 闪念自动归位：随手记一句，按意思自动挂到最相关的任务子项，或归入最相关分类
+// flash.dart —— 闪念自动归位（含「归错改一次就记住」学习规则，与原生侧边栏共享同一份规则）
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'data.dart';
 import 'notes.dart';
 import 'nlp.dart';
 import 'notif.dart';
 
+const String kFlashLearnKey = 'flash_learn_rules'; // 原生侧对应 flutter.flash_learn_rules
+
 class FlashResult {
-  String whereDesc; // 给用户看的「已归到哪里」
-  int? createdTaskId; // 若新建了任务，撤销时删除它
-  int? parentTaskId; // 若挂到了已有任务的子任务，撤销时移除该子任务
-  String subText; // 追加的子任务文本
-  FlashResult(this.whereDesc, {this.createdTaskId, this.parentTaskId, this.subText = ''});
+  String whereDesc;
+  int? createdTaskId;
+  int? parentTaskId;
+  String subText;
+  bool toNote;
+  int? createdChunkId;
+  FlashResult(this.whereDesc, {this.createdTaskId, this.parentTaskId,
+      this.subText = '', this.toNote = false, this.createdChunkId});
+}
+
+String learnKeywordOf(String raw) {
+  var s = raw.trim();
+  s = s.replaceFirst(RegExp(r'^(笔记：|笔记:|#笔记)\s*'), '').trim();
+  final segs = s.split(RegExp(r'[：:，,。！？!?.。、\s（）()【】\[\]]'))
+      .map((e) => e.trim()).where((e) => e.length >= 2).toList();
+  if (segs.isNotEmpty) {
+    final f = segs.first;
+    return f.length > 6 ? f.substring(0, 6) : f;
+  }
+  final clean = s.replaceAll(RegExp(r'[^\u4e00-\u9fa5a-zA-Z0-9]'), '');
+  return clean.length > 6 ? clean.substring(0, 6) : clean;
+}
+
+Future<List<Map<String, dynamic>>> loadLearnRules() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    final raw = p.getString(kFlashLearnKey) ?? '[]';
+    return (jsonDecode(raw) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  } catch (_) {
+    return [];
+  }
+}
+
+Future<void> saveLearnRules(List<Map<String, dynamic>> rules) async {
+  final p = await SharedPreferences.getInstance();
+  await p.setString(kFlashLearnKey, jsonEncode(rules.take(120).toList()));
+}
+
+// 用户手动把闪念改放到分类或笔记分组时：记住「关键词 → 目标」，下次自动命中
+Future<void> learnFromManualMove(String rawText, String kind, int id) async {
+  final kw = learnKeywordOf(rawText);
+  if (kw.length < 2) return;
+  final rules = await loadLearnRules();
+  rules.removeWhere((r) => r['kw'] == kw);
+  rules.insert(0, {'kw': kw, 'kind': kind, 'id': id, 'ts': DateTime.now().millisecondsSinceEpoch});
+  await saveLearnRules(rules);
+  await DB.logHistory('学习归位规则', '以后带「$kw」的闪念优先归到${kind == 'note' ? '笔记分组' : '任务分类'}#$id');
+}
+
+Future<Map<String, dynamic>?> _matchLearnRule(String text) async {
+  final rules = await loadLearnRules();
+  Map<String, dynamic>? best;
+  var bestLen = 0;
+  for (final r in rules) {
+    final kw = (r['kw'] as String? ?? '').trim();
+    if (kw.length >= 2 && text.contains(kw) && kw.length > bestLen) {
+      best = r; bestLen = kw.length;
+    }
+  }
+  return best;
 }
 
 Future<FlashResult> placeFlash(String raw) async {
@@ -17,10 +77,38 @@ Future<FlashResult> placeFlash(String raw) async {
   if (text.isEmpty) throw Exception('内容为空');
   final p = parseQuick(text);
   final cleanTitle = p.title.trim().isEmpty ? text : p.title.trim();
+
+  // 0) 先查「归错学习规则」（不覆盖带明确时间的任务提醒）
+  if (p.due == null) {
+    final rule = await _matchLearnRule(text);
+    if (rule != null) {
+      final kind = rule['kind'] as String? ?? '';
+      final id = (rule['id'] as num?)?.toInt() ?? 0;
+      if (kind == 'note') {
+        final gs = await DB.groups();
+        final match = gs.where((g) => g.id == id).toList();
+        if (match.isNotEmpty) {
+          final docId = await _defaultFlashDocId();
+          final cid = await DB.addChunk(NoteChunk(docId: docId, groupId: id, text: text, ord: DateTime.now().millisecondsSinceEpoch % 1000000));
+          await DB.logHistory('闪念归位(已学习)', '「$text」→ 按学习规则入笔记库「${match.first.name}」');
+          return FlashResult('按记忆规则入笔记库「${match.first.name}」', toNote: true, createdChunkId: cid);
+        }
+      } else if (kind == 'cat') {
+        final cats = await DB.cats();
+        if (id == 0 || cats.any((c) => c.id == id)) {
+          final tid = await DB.addTask(Task(title: cleanTitle, catId: id, priority: p.priority));
+          final cname = _catName(cats, id);
+          await DB.logHistory('闪念归位(已学习)', '「$text」→ 按学习规则入「$cname」');
+          try { await rescheduleAll(); } catch (_) {}
+          return FlashResult('按记忆规则归入「$cname」', createdTaskId: tid);
+        }
+      }
+    }
+  }
+
   final cats = await DB.cats();
   final openTasks = (await DB.tasks()).where((t) => !t.done).toList();
 
-  // 1) 先尝试挂到「最相关的已有未完成任务」的子任务（意思相近且足够像）
   final qf = fingerprint(text);
   Task? bestTask;
   double bestTaskScore = 0;
@@ -29,22 +117,15 @@ Future<FlashResult> placeFlash(String raw) async {
     if (sc > bestTaskScore) { bestTaskScore = sc; bestTask = t; }
   }
 
-  // 2) 再算与各分类的贴合度（分类名 + 该分类已有任务标题）
   Cat? bestCat;
   double bestCatScore = 0;
   for (final c in cats) {
     final titles = openTasks.where((t) => t.catId == c.id).map((t) => t.title).join(' ');
     var sc = similarity(qf, fingerprint('${c.name} $titles'));
-    if (c.name.length >= 2 && text.contains(c.name)) sc += 0.35; // 明说分类名优先
+    if (c.name.length >= 2 && text.contains(c.name)) sc += 0.35;
     if (sc > bestCatScore) { bestCatScore = sc; bestCat = c; }
   }
 
-  String catName(int id) {
-    for (final c in cats) { if (c.id == id) return c.name; }
-    return '未分类';
-  }
-
-  // 带明确时间的闪念不塞进别人子任务（它有自己的提醒时刻），直接独立成任务
   if (p.due == null && bestTask != null && bestTaskScore >= 0.24) {
     final t = bestTask;
     t.subs.add(SubItem(cleanTitle));
@@ -59,16 +140,31 @@ Future<FlashResult> placeFlash(String raw) async {
     dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
   );
   final id = await DB.addTask(nt, log: false);
-  final where = '新建任务到「${catName(targetCatId)}」'
+  final where = '新建任务到「${_catName(cats, targetCatId)}」'
       '${p.due != null ? '（${p.due!.month}月${p.due!.day}日 ${p.due!.hour.toString().padLeft(2, '0')}:${p.due!.minute.toString().padLeft(2, '0')} 提醒）' : ''}';
   await DB.logHistory('闪念归位', '「$text」→ $where');
   try { await rescheduleAll(); } catch (_) {}
   return FlashResult(where, createdTaskId: id);
 }
 
+String _catName(List<Cat> cats, int id) {
+  if (id == 0) return '未分类';
+  for (final c in cats) { if (c.id == id) return c.name; }
+  return '未分类';
+}
+
+Future<int> _defaultFlashDocId() async {
+  final docs = await (await DB.db).query('docs', where: "filename='闪念速记'", limit: 1);
+  if (docs.isNotEmpty) return docs.first['id'] as int;
+  return DB.addDoc('闪念速记');
+}
+
 // 撤销一次闪念归位
 Future<void> undoFlash(FlashResult r) async {
-  if (r.createdTaskId != null) {
+  if (r.toNote && r.createdChunkId != null) {
+    await DB.delChunk(r.createdChunkId!);
+    await DB.logHistory('撤销闪念归位', '从笔记库撤回闪念');
+  } else if (r.createdTaskId != null) {
     await DB.purgeTask(r.createdTaskId!);
     await DB.logHistory('撤销闪念归位', '删除刚建的任务 #${r.createdTaskId}');
     try { await rescheduleAll(); } catch (_) {}

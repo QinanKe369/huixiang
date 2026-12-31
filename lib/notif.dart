@@ -21,6 +21,7 @@ const _alertChannel = MethodChannel('hx/alert');
 Future<void> startForegroundAlert({
   required int onMs, required int offMs, String? soundPath, bool sound = true,
 }) async {
+  if (!Platform.isAndroid) return;
   try {
     await _alertChannel.invokeMethod('startAlert', {
       'onMs': onMs, 'offMs': offMs, 'soundPath': soundPath, 'loopSound': sound,
@@ -137,6 +138,9 @@ String vibSpecSummary(VibSpec s) {
 }
 
 Future<void> initNotif() async {
+  tzdata.initializeTimeZones();
+  try { tz.setLocalLocation(tz.getLocation('Asia/Shanghai')); } catch (_) {}
+  if (!Platform.isAndroid) return;
   try {
     tzdata.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Asia/Shanghai'));
@@ -361,6 +365,7 @@ Future<void> snoozeTask10Min(Task t) async {
 // 应用启动 / 数据变化后：重排全部未完成任务的提醒（含补提醒与提前提醒）
 // 注意：侧边速记里带时间录入的任务由原生闹钟直接接管（不开 App 也能准点震），这里同步并跳过，绝不重复响两次。
 Future<void> rescheduleAll() async {
+  if (!Platform.isAndroid) return;
   try { await plugin.cancelAll(); } catch (_) {}
   List<Task> tasks;
   List<Cat> cats;

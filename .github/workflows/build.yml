@@ -31,6 +31,8 @@ jobs:
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p, encoding='utf-8').read()
           perms = [
+            'android.permission.INTERNET',
+            'android.permission.ACCESS_NETWORK_STATE',
               'android.permission.POST_NOTIFICATIONS',
               'android.permission.SCHEDULE_EXACT_ALARM',
               'android.permission.USE_EXACT_ALARM',
@@ -74,6 +76,7 @@ jobs:
                   '<receiver android:name=".FlashAlarmReceiver" android:exported="false" />'
                   '<service android:name=".WidgetTasksService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />'
                   '<activity android:name=".FlashQuickNoteActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:launchMode="singleTask" />'
+                  '<activity android:name=".OverlayMicPermissionActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="" />'
                   '<receiver android:name=".FlashBootReceiver" android:exported="true">'
                   '<intent-filter>'
                   '<action android:name="android.intent.action.BOOT_COMPLETED" />'
@@ -99,6 +102,13 @@ jobs:
               s = _re2.sub(r'(<application[^>]*>)', r'\1<receiver android:name="com.huixiang.huixiang.HuixiangWidgetProvider" android:exported="true">'
                   r'<intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>'
                   r'<meta-data android:name="android.appwidget.provider" android:resource="@xml/hx_widget_info" /></receiver>', s, count=1)
+          if '<queries>' not in s:
+              _q = ('<queries>'
+                    '<intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>'
+                    '<intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>'
+                    '<intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>'
+                    '</queries>')
+              s = s.replace('<application', _q + '<application', 1)
           open(p, 'w', encoding='utf-8').write(s)
           g = 'android/app/build.gradle'
           t = open(g, encoding='utf-8').read()
@@ -180,3 +190,54 @@ jobs:
         with:
           name: huixiang-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+
+  build_windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: 生成 Windows 平台工程
+        shell: bash
+        run: |
+          flutter create --platforms=windows --org com.huixiang --project-name huixiang .
+          python - <<'PY'
+          p = 'windows/runner/main.cpp'
+          t = open(p, encoding='utf-8').read()
+          t = t.replace('L"huixiang"', 'L"\\u56de\\u54cd"')
+          open(p, 'w', encoding='utf-8').write(t)
+          print('window title patched')
+          PY
+
+      - run: flutter pub get
+      - run: flutter build windows --release
+
+      - name: 打便携压缩包
+        shell: powershell
+        run: |
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "huixiang-windows-v1.0.0-portable.zip" -Force
+
+      - name: 制作 exe 安装包（Inno Setup，失败不阻断便携包）
+        shell: powershell
+        continue-on-error: true
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = (Get-ChildItem -Path "C:\Program Files (x86)\Inno Setup 6","C:\Program Files\Inno Setup 6" -Filter "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "tools\huixiang.iss"
+          if (-not (Test-Path "huixiang-setup-v1.0.0.exe")) { throw "installer not produced" }
+
+      - name: 上传 Windows 产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: huixiang-windows
+          if-no-files-found: error
+          path: |
+            huixiang-windows-v1.0.0-portable.zip
+            huixiang-setup-v1.0.0.exe

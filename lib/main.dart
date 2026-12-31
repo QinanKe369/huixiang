@@ -9,6 +9,7 @@ import 'data.dart';
 import 'alert_page.dart';
 import 'sidebar.dart';
 import 'util.dart';
+import 'sync_lan.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -96,6 +97,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _checkExternalSignals();
     });
     SharedPreferences.getInstance().then((p) { _lastNativeRev = p.getInt('native_rev') ?? 0; });
+    // 启动局域网 Wi-Fi 双端同步服务（默认开启，可在设置里关）；合并到新数据时只刷 UI 不重复重排闹钟
+    LanSync.instance.autoStartIfEnabled().catchError((_) {});
+    LanSync.instance.listeners.add(_onLanMerged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkColdStartLaunch());
   }
 
@@ -112,12 +116,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    LanSync.instance.listeners.remove(_onLanMerged);
     if (onForegroundResponse == _onNotifResponse) onForegroundResponse = null;
     _tick?.cancel();
     stopForegroundAlert();
     _pc.dispose();
     super.dispose();
   }
+
+  void _onLanMerged() { if (mounted) setState(() => rev++); }
 
   void reload() {
     rescheduleAll().catchError((_) {});

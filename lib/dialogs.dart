@@ -1,4 +1,5 @@
 // dialogs.dart —— 快速录入弹层（打字/语音/AI拆句）、任务详情、语音选文件
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -8,6 +9,7 @@ import 'notes.dart';
 import 'notif.dart';
 import 'ai.dart';
 import 'util.dart';
+import 'p2_pages.dart';
 
 // ---- 快速录入弹层 ----
 Future<void> openQuickAdd(BuildContext context, VoidCallback onChanged, {int? initialCatId}) =>
@@ -50,6 +52,10 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   void _refreshParse() => setState(() => parsed = parseQuick(ctrl.text));
 
   Future<void> _mic() async {
+    if (!Platform.isAndroid) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('电脑版请直接打字录入（支持 #标签 自动识别）')));
+      return;
+    }
     if (listening) {
       await stt.stop();
       setState(() => listening = false);
@@ -97,7 +103,9 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
               repeat: p.repeat, alertMode: alertMode, leadMin: leadMin));
         }
       } else {
-        final p = parseQuick(ctrl.text);
+        final tagMatches = RegExp(r'#([^\s#]+)').allMatches(ctrl.text).map((m) => m.group(1)!).toList();
+        final cleanInput = ctrl.text.replaceAll(RegExp(r'#[^\s#]+'), '').trim();
+        final p = parseQuick(cleanInput);
         if (p.title.trim().isEmpty) {
           setState(() => saving = false);
           ScaffoldMessenger.of(context).showSnackBar(
@@ -107,7 +115,7 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
         await DB.addTask(Task(
           title: p.title, catId: newCat, priority: p.priority,
           dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
-          alertMode: alertMode, leadMin: leadMin,
+          alertMode: alertMode, leadMin: leadMin, tags: tagMatches,
         ));
       }
       widget.onChanged(); // 先通知首页刷新（此刻已写库）
@@ -250,6 +258,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   late Task t = widget.task;
   late final TextEditingController titleCtrl;
   late final TextEditingController noteCtrl;
+  late final TextEditingController tagsCtrl;
   String? _voiceTag;
   List<Cat> cats = [];
   List<int> pinned = [];
@@ -258,6 +267,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   void initState() {
     super.initState();
     titleCtrl = TextEditingController(text: widget.task.title);
+    tagsCtrl = TextEditingController(text: widget.task.tags.join(', '));
     final rawNote = widget.task.note;
     final vm = RegExp(r'\[hxvoice:[^\]|]+\|\d+\]').firstMatch(rawNote);
     if (vm != null) {
@@ -305,6 +315,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   Future<void> _save() async {
     t.title = titleCtrl.text.trim().isEmpty ? t.title : titleCtrl.text.trim();
     t.note = _voiceTag != null ? ('$_voiceTag\n${noteCtrl.text.trim()}') : noteCtrl.text;
+    t.tags = tagsCtrl.text.split(RegExp(r'[,，、\s]+')).map((e) => e.trim().replaceFirst('#', '')).where((e) => e.isNotEmpty).toSet().toList();
     try {
       await DB.updateTask(t);
       if (!mounted) return;
@@ -382,6 +393,33 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                 onChanged: (v) => setState(() { if (v != null) t.repeat = v; }),
               ),
             ]),
+            const SizedBox(height: 8),
+            TextField(controller: tagsCtrl,
+                decoration: const InputDecoration(
+                    labelText: '多标签（用逗号或空格分隔，如：工作, 重要）',
+                    isDense: true, border: OutlineInputBorder())),
+            const SizedBox(height: 10),
+            Text('四象限归属', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              for (final e in const [(0, '自动判定'), (1, 'Ⅰ 重要紧急'), (2, 'Ⅱ 重要不紧急'), (3, 'Ⅲ 紧急不重要'), (4, 'Ⅳ 不重要不紧急')])
+                ChoiceChip(label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                    selected: t.quadrant == e.$1, visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => t.quadrant = e.$1)),
+            ]),
+            if (t.id != null && !t.done)
+              Padding(padding: const EdgeInsets.only(top: 10), child: OutlinedButton.icon(
+                icon: const Icon(Icons.timer_outlined, size: 18),
+                label: const Text('开始番茄专注这条任务'),
+                onPressed: () async {
+                  t.title = titleCtrl.text.trim().isEmpty ? t.title : titleCtrl.text.trim();
+                  t.tags = tagsCtrl.text.split(RegExp(r'[,，、\s]+')).map((e) => e.trim().replaceFirst('#', '')).where((e) => e.isNotEmpty).toSet().toList();
+                  try { await DB.updateTask(t, log: false); } catch (_) {}
+                  if (!context.mounted) return;
+                  Navigator.pop(context, true);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => PomodoroPage(initialTask: t)));
+                },
+              )),
             const SizedBox(height: 8),
             Row(children: [
               Icon(Icons.schedule, size: 18, color: Util.purple(context)),

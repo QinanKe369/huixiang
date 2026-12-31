@@ -182,6 +182,17 @@ class MainActivity : FlutterActivity() {
                             } else result.success(null)
                         } catch (_: Exception) { result.success(null) }
                     }
+                    "launchAppByPackage" -> {
+                        try {
+                            val pkg = call.argument<String>("pkg") ?: ""
+                            val lm = packageManager.getLaunchIntentForPackage(pkg)
+                            if (lm != null) {
+                                lm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(lm)
+                                result.success(true)
+                            } else result.success(false)
+                        } catch (_: Exception) { result.success(false) }
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {

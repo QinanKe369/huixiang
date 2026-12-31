@@ -96,8 +96,10 @@ class FlashOverlayService : Service() {
         }
     }
 
-    // 自定义根布局：在 dispatchKeyEvent 拦截返回键，确保按键焦点再深也不会漏
-    private class PanelRootView(context: Context, private val onBackPress: () -> Unit) : FrameLayout(context) {
+    // 自定义根布局：必须是竖向 LinearLayout（误用 FrameLayout 会导致所有子 View 叠在左上角互相遮挡、透明 ScrollView 吞掉按钮点击）；
+    // 在 dispatchKeyEvent 拦截返回键，确保按键焦点再深也不会漏
+    private class PanelRootView(context: Context, private val onBackPress: () -> Unit) : LinearLayout(context) {
+        init { orientation = LinearLayout.VERTICAL }
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                 if (event.action == KeyEvent.ACTION_UP) onBackPress()
@@ -702,8 +704,8 @@ class FlashOverlayService : Service() {
                 hint = "想到什么写一句…"
                 textSize = 14f
                 setTextColor(INK); setHintTextColor(0xFF9AA39B.toInt())
-                minLines = 1; maxLines = 4
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                minLines = 1; maxLines = 1
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions = EditorInfo.IME_ACTION_SEND
                 background = rounded(Color.WHITE, 10, 0xFFD8D2EC.toInt())
                 setPadding(dp(10), dp(9), dp(10), dp(9))
@@ -787,7 +789,7 @@ class FlashOverlayService : Service() {
             val sv = ScrollView(this).apply { isVerticalScrollBarEnabled = true }
             capsuleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             sv.addView(capsuleBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(228)))
+            root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(168)))
 
             // 窗口参数：右/左侧靠边，但留出 26dp 让把手始终露在外面！
             val width = minOf(dp(316), resources.displayMetrics.widthPixels - dp(34))
@@ -927,14 +929,21 @@ class FlashOverlayService : Service() {
         val nm = noteMode
         val gid = selectedNoteGroupId
         Thread {
-            val out = FlashStore.place(this, txt, forceNote = nm, noteGroupId = gid)
+            val out = try {
+                FlashStore.place(this, txt, forceNote = nm, noteGroupId = gid)
+            } catch (e: Exception) {
+                FlashStore.PlaceOutcome(false, "保存异常：${e.message ?: "未知错误"}", "", 0)
+            }
             mainHandler.post {
                 statusTv?.text = (if (out.ok) "✓ " else "⚠ ") + out.desc
                 statusTv?.setTextColor(if (out.ok) 0xFF2E7D32.toInt() else RED)
                 if (out.ok) {
                     try { inputEt?.setText("") } catch (_: Exception) {}
                     refreshCapsules()
+                    Toast.makeText(this, out.desc, Toast.LENGTH_SHORT).show()
                     if (prefs.getBoolean("autoClose", false)) doClosePanel()
+                } else {
+                    Toast.makeText(this, out.desc, Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -971,14 +980,18 @@ class FlashOverlayService : Service() {
                         statusTv?.setTextColor(INK2)
                         statusTv?.text = "语音已录好，正在存入…"
                         Thread {
-                            val out = FlashStore.place(
-                                applicationContext,
-                                bodyText,
-                                forceNote = nm,
-                                noteGroupId = gid,
-                                audioPath = filePath,
-                                durationSec = maxOf(1, durationSec)
-                            )
+                            val out = try {
+                                FlashStore.place(
+                                    applicationContext,
+                                    bodyText,
+                                    forceNote = nm,
+                                    noteGroupId = gid,
+                                    audioPath = filePath,
+                                    durationSec = maxOf(1, durationSec)
+                                )
+                            } catch (e: Exception) {
+                                FlashStore.PlaceOutcome(false, "语音入库异常：${e.message ?: "未知错误"}", "", 0)
+                            }
                             mainHandler.post {
                                 statusTv?.setTextColor(if (out.ok) 0xFF2E7D32.toInt() else RED)
                                 statusTv?.text = (if (out.ok) "✓ " else "⚠ ") + out.desc + "（可点下方「▶ 试听」）"
@@ -1051,15 +1064,26 @@ class FlashOverlayService : Service() {
         try {
             val d = AlertDialog.Builder(this)
                 .setTitle("需要麦克风权限才能录音")
-                .setMessage("开启后回到面板再点「● 录音」即可。想直接说话出文字的话，也可以点输入框后点键盘上的话筒键。")
-                .setPositiveButton("去开启") { _, _ ->
+                .setMessage("点「立即授权」直接弹系统授权框，允许后回来再点一次「● 录音」即可。想说话变文字也可以点输入框后用键盘话筒。")
+                .setPositiveButton("立即授权") { _, _ ->
+                    try {
+                        val i = Intent(this, OverlayMicPermissionActivity::class.java)
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(i)
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (_: Exception) {}
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .setNeutralButton("去设置页") { _, _ ->
                     try {
                         val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         startActivity(i)
                     } catch (_: Exception) {}
                 }
-                .setNegativeButton("取消", null)
                 .create()
             d.window?.setType(overlayType())
             d.show()

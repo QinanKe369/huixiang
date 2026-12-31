@@ -12,6 +12,8 @@ import 'util.dart';
 import 'flash.dart';
 import 'widget_quote.dart';
 import 'sidebar.dart';
+import 'p2_pages.dart';
+import 'sync_lan.dart';
 
 class TodayPage extends StatefulWidget {
   final VoidCallback onChanged;
@@ -155,7 +157,9 @@ class _TodayPageState extends State<TodayPage> {
         subtitle: Row(children: [
           Expanded(child: Text(
             '${Util.fmtDue(t.due)} · $catNameStr'
-            '${t.subs.isNotEmpty ? ' · 子任务 ${t.subs.where((s) => s.done).length}/${t.subs.length}' : ''}',
+            '${t.subs.isNotEmpty ? ' · 子任务 ${t.subs.where((s) => s.done).length}/${t.subs.length}' : ''}'
+            '${t.tags.isNotEmpty ? '\n${t.tags.map((e) => '#$e').join(' ')}' : ''}',
+            maxLines: 3,
             style: const TextStyle(fontSize: 12))),
           const SizedBox(width: 4),
           CatAlertBadge(cat: catObj, context: context),
@@ -184,11 +188,21 @@ class _TodayPageState extends State<TodayPage> {
 
     final children = <Widget>[
       Row(children: [
-        ChoiceChip(label: const Text('今天'), selected: viewMode == 0,
-            onSelected: (_) => setState(() => viewMode = 0)),
-        const SizedBox(width: 8),
-        ChoiceChip(label: const Text('未来 7 天'), selected: viewMode == 1,
-            onSelected: (_) => setState(() => viewMode = 1)),
+        Expanded(child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [
+          ChoiceChip(label: const Text('今天'), selected: viewMode == 0,
+              onSelected: (_) => setState(() => viewMode = 0)),
+          const SizedBox(width: 6),
+          ChoiceChip(label: const Text('未来 7 天'), selected: viewMode == 1,
+              onSelected: (_) => setState(() => viewMode = 1)),
+          const SizedBox(width: 6),
+          ChoiceChip(label: const Text('即将到来'), selected: viewMode == 2,
+              onSelected: (_) => setState(() => viewMode = 2)),
+          const SizedBox(width: 6),
+          ChoiceChip(label: const Text('已完成'), selected: viewMode == 3,
+              onSelected: (_) => setState(() => viewMode = 3)),
+        ]))),
+        IconButton(tooltip: '全局搜索筛选', icon: Icon(Icons.manage_search, color: Util.purple(context)),
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskSearchPage(onChanged: () { widget.onChanged(); _load(); })))),
       ]),
       const SizedBox(height: 8),
       // 闪念速记自动归位
@@ -227,6 +241,7 @@ class _TodayPageState extends State<TodayPage> {
           ],
         )),
       ),
+      P2ToolboxCard(onChanged: () { widget.onChanged(); _load(); }),
     ];
 
     if (viewMode == 0) {
@@ -252,7 +267,7 @@ class _TodayPageState extends State<TodayPage> {
           ));
         }
       }
-    } else {
+    } else if (viewMode == 1) {
       // 未来 7 天：明天起往后 7 天按天分节 + 无日期任务
       var totalFuture = 0;
       for (var d = 1; d <= 7; d++) {
@@ -284,6 +299,55 @@ class _TodayPageState extends State<TodayPage> {
         children.add(Padding(padding: const EdgeInsets.all(20),
             child: Center(child: Text('明天起 7 天内还没有排定日期的任务\n在任务详情里设个提醒时间就会出现在对应那天',
                 textAlign: TextAlign.center, style: TextStyle(color: Util.ink2(context), fontSize: 12)))));
+      }
+    } else if (viewMode == 2) {
+      // 即将到来：明天起所有未来未完成汇总（不限 7 天）按日期分节
+      final upcomingStart = todayStart.add(const Duration(days: 1));
+      final futureAll = all.where((t) => !t.done && t.dueMs != null &&
+          t.dueMs! >= upcomingStart.millisecondsSinceEpoch).toList()
+        ..sort((a, b) => (a.dueMs ?? 0).compareTo(b.dueMs ?? 0));
+      final byDay = <String, List<Task>>{};
+      for (final t in futureAll) {
+        final d = t.due!;
+        final k = dayKeyOf(d);
+        byDay.putIfAbsent(k, () => []).add(t);
+      }
+      final keys = byDay.keys.toList()..sort();
+      children.add(Text('即将到来 · 明天起共 ${futureAll.length} 件事', style: Theme.of(context).textTheme.titleMedium));
+      for (final k in keys) {
+        final first = byDay[k]!.first.due!;
+        children.add(Padding(padding: const EdgeInsets.fromLTRB(2, 12, 2, 6), child: Text(
+          '${first.month}月${first.day}日 ${weekNames[first.weekday - 1]} · ${byDay[k]!.length} 件',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.purple(context)))));
+        for (final t in byDay[k]!) children.add(_taskCard(t, 'up_$k', catName(t.catId), catOf(t.catId)));
+      }
+      final noDate = all.where((t) => !t.done && t.dueMs == null).toList();
+      if (noDate.isNotEmpty) {
+        children.add(Padding(padding: const EdgeInsets.fromLTRB(2, 12, 2, 6),
+            child: Text('无日期未排期 · ${noDate.length} 件（可在清单页拖拽排序安排）', style: TextStyle(fontSize: 12, color: Util.ink2(context)))));
+        for (final t in noDate) children.add(_taskCard(t, 'upnd_', catName(t.catId), catOf(t.catId)));
+      }
+      if (futureAll.isEmpty && noDate.isEmpty) {
+        children.add(Padding(padding: const EdgeInsets.all(24),
+            child: Center(child: Text('还没有排期的未来任务', style: TextStyle(color: Util.ink2(context))))));
+      }
+    } else {
+      // 已完成视图：所有已完成任务按完成时间倒序
+      final doneAll = all.where((t) => t.done).toList()
+        ..sort((a, b) => (b.doneAtMs ?? 0).compareTo(a.doneAtMs ?? 0));
+      children.add(Text('已完成 · 共 ${doneAll.length} 件', style: Theme.of(context).textTheme.titleMedium));
+      for (final t in doneAll) {
+        children.add(TaskCard(color: t.color, child: ListTile(dense: true,
+          leading: IconButton(icon: Icon(Icons.check_circle, color: Util.green(context)),
+              tooltip: '取消完成（恢复未完成）', onPressed: () => _toggle(t)),
+          title: Text(t.title, style: TextStyle(color: Util.ink2(context), decoration: TextDecoration.lineThrough)),
+          subtitle: Text('完成于 ${t.doneAtMs != null ? Util.fmtMs(t.doneAtMs!) : ''} · ${catName(t.catId)}', style: const TextStyle(fontSize: 11)),
+          onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
+        )));
+      }
+      if (doneAll.isEmpty) {
+        children.add(Padding(padding: const EdgeInsets.all(24),
+            child: Center(child: Text('还没有完成过任务', style: TextStyle(color: Util.ink2(context))))));
       }
     }
 
@@ -374,6 +438,7 @@ class _ListsPageState extends State<ListsPage> {
   List<Task> all = [];
   List<Cat> cats = [];
   int selCat = -1; // -1 = 全部
+  String tagFilter = '';
   @override
   void initState() { super.initState(); _load(); }
   @override
@@ -440,9 +505,25 @@ class _ListsPageState extends State<ListsPage> {
     widget.onChanged();
     _load();
   }
+  Future<void> _confirmDel(Task t) async {
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+      title: const Text('删除这个任务？'),
+      content: Text('「${t.title}」将移入回收站，可随时恢复。'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+      ],
+    ));
+    if (ok != true) return;
+    setState(() => all.removeWhere((x) => x.id == t.id));
+    await _del(t);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final list = all.where((t) => selCat == -1 || t.catId == selCat).toList();
+    final list = all.where((t) => (selCat == -1 || t.catId == selCat) &&
+        (tagFilter.isEmpty || t.tags.contains(tagFilter))).toList();
+    final allTags = <String>{for (final t in all) ...t.tags}.toList()..sort();
     return Scaffold(
       body: SafeArea(child: Column(children: [
         SizedBox(height: 44, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), children: [
@@ -467,54 +548,87 @@ class _ListsPageState extends State<ListsPage> {
           const Padding(padding: EdgeInsets.only(right: 6)),
           ActionChip(label: const Text('＋ 分类'), onPressed: _addCat),
         ])),
-        const Divider(height: 1),
-        Expanded(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
-          for (final t in list)
-            Dismissible(
-              key: ValueKey('tl${t.id}'),
-              direction: DismissDirection.horizontal,
-              background: swipeBackground(context, Icons.check_circle, '右滑完成', Util.green(context), Alignment.centerLeft),
-              secondaryBackground: swipeBackground(context, Icons.delete_outline, '左滑删除', Util.red(context), Alignment.centerRight),
-              confirmDismiss: (dir) async {
-                if (dir == DismissDirection.startToEnd) return true;
-                final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
-                  title: const Text('删除这个任务？'),
-                  content: Text('「${t.title}」将移入回收站，可随时恢复。'),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-                    FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
-                  ],
-                ));
-                return ok == true;
-              },
-              onDismissed: (dir) async {
-                setState(() => all.removeWhere((x) => x.id == t.id));
-                if (dir == DismissDirection.startToEnd) {
-                  await _toggle(t);
-                } else {
-                  await _del(t);
-                }
-              },
-              child: TaskCard(color: t.color, child: ListTile(
-                leading: Checkbox(value: t.done, onChanged: (_) => _toggle(t),
-                    activeColor: Util.green(context)),
-                title: Text(t.title, style: TextStyle(
-                    color: t.done ? Util.ink2(context) : Util.ink(context),
-                    decoration: t.done ? TextDecoration.lineThrough : null)),
-                subtitle: Row(children: [
-                  Text('${t.catId == 0 ? '未分类' : catLabel(t.catId)} · ${t.due == null ? '无时间' : Util.fmtDue(t.due)}',
-                      style: const TextStyle(fontSize: 12)),
-                  const SizedBox(width: 6),
-                  CatAlertBadge(cat: _catOf(t.catId), context: context),
-                ]),
-                onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
-                onLongPress: () => _del(t),
-              )),
-            ),
-          if (list.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(30),
-              child: Text('没有事项，点中央 ＋ 添加\n右滑完成 · 左滑或长按删除（进回收站）',
-                  textAlign: TextAlign.center, style: TextStyle(color: Util.ink2(context))))),
+        if (allTags.isNotEmpty) SizedBox(height: 34, child: ListView(scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12), children: [
+          Padding(padding: const EdgeInsets.only(right: 8), child: Center(child: Text('标签筛选：', style: TextStyle(fontSize: 11, color: Util.ink2(context))))),
+          for (final tg in allTags) Padding(padding: const EdgeInsets.only(right: 6), child: ChoiceChip(
+            label: Text('#$tg', style: const TextStyle(fontSize: 11)), selected: tagFilter == tg,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) => setState(() => tagFilter = tagFilter == tg ? '' : tg))),
         ])),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4), child: Row(children: [
+          Text('${list.length} 件 · 按住右侧 ≡ 拖动排序', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+          const Spacer(),
+          Text('右滑完成 · 左滑删除', style: TextStyle(fontSize: 10, color: Util.ink2(context))),
+        ])),
+        const Divider(height: 1),
+        Expanded(child: list.isEmpty
+          ? Center(child: Padding(padding: const EdgeInsets.all(30),
+              child: Text(tagFilter.isNotEmpty ? '没有带 #$tagFilter 标签的任务' : '没有事项，点中央 ＋ 添加\n右滑完成 · 左滑或长按删除（进回收站）',
+                  textAlign: TextAlign.center, style: TextStyle(color: Util.ink2(context)))))
+          : ReorderableListView.builder(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 130),
+              itemCount: list.length,
+              buildDefaultDragHandles: false,
+              onReorder: (oldI, newI) async {
+                setState(() {
+                  if (newI > oldI) newI -= 1;
+                  final item = list.removeAt(oldI);
+                  list.insert(newI, item);
+                });
+                await DB.reorderTasks([for (final x in list) x.id!]);
+                widget.onChanged();
+              },
+              itemBuilder: (ctx, idx) {
+                final t = list[idx];
+                return Dismissible(
+                  key: ValueKey('tl${t.id}'),
+                  direction: DismissDirection.horizontal,
+                  background: swipeBackground(context, Icons.check_circle, '右滑完成', Util.green(context), Alignment.centerLeft),
+                  secondaryBackground: swipeBackground(context, Icons.delete_outline, '左滑删除', Util.red(context), Alignment.centerRight),
+                  confirmDismiss: (dir) async {
+                    if (dir == DismissDirection.startToEnd) return true;
+                    final ok = await showDialog<bool>(context: context, builder: (dctx) => AlertDialog(
+                      title: const Text('删除这个任务？'),
+                      content: Text('「${t.title}」将移入回收站，可随时恢复。'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(dctx, false), child: const Text('取消')),
+                        FilledButton(onPressed: () => Navigator.pop(dctx, true), child: const Text('删除')),
+                      ],
+                    ));
+                    return ok == true;
+                  },
+                  onDismissed: (dir) async {
+                    setState(() => all.removeWhere((x) => x.id == t.id));
+                    if (dir == DismissDirection.startToEnd) await _toggle(t);
+                    else await _del(t);
+                  },
+                  child: TaskCard(color: t.color, child: ListTile(
+                    leading: Checkbox(value: t.done, onChanged: (_) => _toggle(t),
+                        activeColor: Util.green(context)),
+                    title: Text(t.title, style: TextStyle(
+                        color: t.done ? Util.ink2(context) : Util.ink(context),
+                        decoration: t.done ? TextDecoration.lineThrough : null)),
+                    subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                      Text('${t.catId == 0 ? '未分类' : catLabel(t.catId)} · ${t.due == null ? '无时间' : Util.fmtDue(t.due)}',
+                          style: const TextStyle(fontSize: 12)),
+                      if (t.tags.isNotEmpty) Text(t.tags.map((e) => '#$e').join('  '),
+                          style: TextStyle(fontSize: 11, color: Util.purple(context))),
+                    ]),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      CatAlertBadge(cat: _catOf(t.catId), context: context),
+                      ReorderableDragStartListener(index: idx, child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                        child: Icon(Icons.drag_handle, color: Util.ink2(context)),
+                      )),
+                    ]),
+                    onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
+                    onLongPress: () => _confirmDel(t),
+                  )),
+                );
+              },
+            ),
+        ),
       ])),
     );
   }
@@ -960,8 +1074,10 @@ class _SettingsPageState extends State<SettingsPage> {
             setState(() => strongAlert = v);
           },
         ),
-        _buildFlashSidebarCard(),
-        Card(
+        if (Platform.isAndroid) _buildFlashSidebarCard(),
+        LanSyncCard(onSynced: widget.onChanged),
+        const LearnRulesCard(),
+        if (Platform.isAndroid) Card(
           margin: const EdgeInsets.symmetric(vertical: 6),
           child: Padding(padding: const EdgeInsets.all(12), child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1048,7 +1164,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ])));
               if (sel != null && mounted) await editCatAlert(context, sel);
             }),
-        Card(
+        if (Platform.isAndroid) Card(
           margin: const EdgeInsets.symmetric(vertical: 6),
           child: Padding(padding: const EdgeInsets.all(12), child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1087,7 +1203,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.6)),
             ]))),
         const Divider(height: 24),
-        Card(
+        if (Platform.isAndroid) Card(
           margin: const EdgeInsets.symmetric(vertical: 6),
           child: Padding(padding: const EdgeInsets.all(12), child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1167,7 +1283,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 }, child: const Text('设为今日一句')),
               ]),
               Padding(padding: const EdgeInsets.only(top: 8),
-                child: Text('添加到桌面：长按手机桌面空白处 → 「窗口小工具 / 小组件」→ 找到「回响」→ 拖到桌面。桌面卡片上的「换一句」离线直接换，不用打开 App。联网每日经典/英文带发音按计划在 P2 做。',
+                child: Text('添加到桌面：长按手机桌面空白处 → 「窗口小工具 / 小组件」→ 找到「回响」→ 拖到桌面。桌面卡片上的「换一句」离线直接换，不用打开 App。想换成「每日经典（原文+出处）」或「每日英文」请到「今天页顶部工具箱 → 每日经典」里一键设为小组件来源。',
                     style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.5))),
             ])),
         ),

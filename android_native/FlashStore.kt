@@ -430,8 +430,36 @@ object FlashStore {
                 return@synchronized PlaceOutcome(true, desc, "task", newId)
             }
 
-            // C. 纯文字自动归位
+            // C. 纯文字自动归位（先查「归错学习规则」：用户手动改过一次的关键词直接命中，不再乱猜）
             val cats = catListInner(db)
+            val learnedRule = matchLearnRule(context, text)
+            if (learnedRule != null) {
+                val rKind = learnedRule.optString("kind")
+                val rId = learnedRule.optInt("id")
+                val p0 = parseQuick(text)
+                if (p0.dueMs == null && rKind == "note") {
+                    val gValid = groupListInner(db).any { it.id == rId }
+                    if (gValid) {
+                        val r = placeToNoteInner(db, text, rId, null, 0)
+                        val parts = r.third.split("\u0000")
+                        val groupName = parts[0]
+                        val cleanLabel = parts.getOrElse(1) { text }
+                        logHistory(db, "闪念归位(已学习)", "「$text」→ 按学习规则入笔记库「$groupName」")
+                        addCapsule(context, cleanLabel, "note", r.first, "", "笔记 · $groupName", COLOR_NOTE, r.second, 0L, body = text)
+                        notifyDataChanged(context)
+                        return@synchronized PlaceOutcome(true, "按记忆规则入笔记库「$groupName」", "note", r.first)
+                    }
+                }
+                if (p0.dueMs == null && rKind == "cat" && (rId == 0 || cats.any { it.first == rId })) {
+                    val cleanT = p0.title.trim().ifEmpty { text }
+                    val newId = insertTask(db, cleanT, rId, p0.priority, null, p0.repeat)
+                    val cname = catNameOf(cats, rId)
+                    logHistory(db, "闪念归位(已学习)", "「$text」→ 按学习规则入「$cname」")
+                    addCapsule(context, text, "task", newId, "", if (rId == 0) "未分类" else "分类 · $cname", if (rId == 0) COLOR_NONE else COLOR_CAT, rId, 0L)
+                    notifyDataChanged(context)
+                    return@synchronized PlaceOutcome(true, "按记忆规则归入「$cname」", "task", newId)
+                }
+            }
             val openTasks = ArrayList<SimpleTask>()
             db.rawQuery("SELECT id, title, note, catId, subs FROM tasks WHERE done=0 AND deletedAtMs IS NULL ORDER BY dueMs IS NULL, dueMs, priority DESC, id", null).use { c ->
                 while (c.moveToNext()) openTasks.add(SimpleTask(c.getInt(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3), c.getString(4) ?: "[]"))
@@ -727,6 +755,10 @@ object FlashStore {
             }
             found.put("undo", curUndo)
             saveCapsules(context, arr)
+            // 归错改一次就记住：把这段闪念的首个关键词 → 用户选定的目标 存成学习规则（与 Flutter 端共享同一 prefs 键）
+            try {
+                learnRuleFromText(context, bodyText.ifEmpty { found.optString("text") }, destKind, if (destKind == "note") (found.optInt("catId")) else destId)
+            } catch (_: Exception) {}
             notifyDataChanged(context)
             desc
         } catch (e: Exception) {
@@ -738,6 +770,60 @@ object FlashStore {
      * 撤销：若改过归位（moved=true）则撤回最近一次改动、回到上一位置；若从未改过则撤销整条闪念（任务进回收站可恢复）。
      * 返回 Pair<提示文案, 是否从列表移除>
      */
+// ---------------- 闪念归错学习规则（与 Flutter 共享 FlutterSharedPreferences 的 flutter.flash_learn_rules） ----------------
+    private const val LEARN_PREF_KEY = "flutter.flash_learn_rules"
+
+    private fun learnPrefs(context: Context) =
+        context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+
+    private fun keywordOf(raw: String): String {
+        var s = stripVoiceTag(raw).trim()
+        s = s.replace(Regex("^(笔记：|笔记:|#笔记)\\s*"), "")
+        val segs = s.split(Regex("[：:，,。！？!?.\\s（）()【】\\[\\]]"))
+            .map { it.trim() }.filter { it.length >= 2 }
+        if (segs.isNotEmpty()) {
+            val first = segs[0]
+            return if (first.length > 6) first.substring(0, 6) else first
+        }
+        val clean = s.replace(Regex("[^\\u4e00-\\u9fa5a-zA-Z0-9]"), "")
+        return if (clean.length > 6) clean.substring(0, 6) else clean
+    }
+
+    private fun learnRuleFromText(context: Context, rawText: String, kind: String, id: Int) {
+        val kw = keywordOf(rawText)
+        if (kw.length < 2 || (kind != "cat" && kind != "note")) return
+        val p = learnPrefs(context)
+        val arr = try { JSONArray(p.getString(LEARN_PREF_KEY, "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+        val out = JSONArray()
+        val item = JSONObject()
+        item.put("kw", kw); item.put("kind", kind); item.put("id", id); item.put("ts", System.currentTimeMillis())
+        out.put(item)
+        var kept = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("kw") == kw) continue
+            if (kept >= 120) continue
+            out.put(o); kept++
+        }
+        p.edit().putString(LEARN_PREF_KEY, out.toString()).apply()
+    }
+
+    private fun matchLearnRule(context: Context, text: String): JSONObject? {
+        val p = learnPrefs(context)
+        val raw = p.getString(LEARN_PREF_KEY, "[]") ?: "[]"
+        val arr = try { JSONArray(raw) } catch (_: Exception) { return null }
+        var best: JSONObject? = null
+        var bestLen = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val kw = o.optString("kw")
+            if (kw.length >= 2 && text.contains(kw) && kw.length > bestLen) {
+                best = o; bestLen = kw.length
+            }
+        }
+        return best
+    }
+
     fun undoCapsule(context: Context, token: Long): String = synchronized(lock) {
         val arr = capsulesArray(context)
         var found: JSONObject? = null

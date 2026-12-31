@@ -1,6 +1,9 @@
-// data.dart —— 数据模型与本地数据库（数据只存本机）
+// data.dart —— 数据模型与本地数据库（数据只存本机，DB v6 支持 Windows ffi 与新增功能表）
 import 'dart:convert';
+import 'dart:io';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart';
 
 class Cat {
@@ -41,18 +44,25 @@ class Task {
   int color; // 任务颜色：0 无 1 紫 2 红 3 黄 4 绿 5 蓝
   int alertMode; // 提醒方式：0 跟随分类 1 仅振动 2 响铃+振动 3 静音不震动
   String? taskSound; // 任务自定义提醒音路径（优先于分类）
-  int vibProfile; // 震动节奏预设：0 跟随全局 1 轻点一下 2 标准强提醒 3 急促连震 4 持久强震 5 自定义
-  int vibOnMs; // 自定义：每次震多少毫秒（-1 = 跟随）
-  int vibOffMs; // 自定义：每次停多少毫秒（-1 = 跟随）
-  int vibDurSec; // 自定义：一次持续震多少秒（-1 = 跟随）
+  int vibProfile; // 震动节奏预设
+  int vibOnMs;
+  int vibOffMs;
+  int vibDurSec;
   int leadMin; // 提前提醒（分钟）：0 = 不提前
+  List<String> tags; // 多标签
+  int sortOrder; // 手动拖拽排序序号
+  int quadrant; // 四象限：0 自动判定 1 重要紧急 2 重要不紧急 3 紧急不重要 4 不重要不紧急
+  int updatedAtMs; // 最后修改毫秒时间（用于双端同步 LWW）
   Task({
     this.id, required this.title, this.note = '', required this.catId,
     this.priority = 1, this.dueMs, this.repeat = 'none', this.done = false,
     this.doneAtMs, this.deletedAtMs, List<SubItem>? subs, this.color = 0,
     this.alertMode = 0, this.taskSound, this.vibProfile = 0,
     this.vibOnMs = -1, this.vibOffMs = -1, this.vibDurSec = -1, this.leadMin = 0,
-  }) : subs = subs ?? [];
+    List<String>? tags, this.sortOrder = 0, this.quadrant = 0, this.updatedAtMs = 0,
+  }) : subs = subs ?? [], tags = tags ?? [];
+
+  List<String> get tagList => tags;
 
   Map<String, Object?> toMap() => {
         'id': id, 'title': title, 'note': note, 'catId': catId, 'priority': priority,
@@ -61,9 +71,11 @@ class Task {
         'color': color, 'alertMode': alertMode, 'taskSound': taskSound,
         'vibProfile': vibProfile, 'vibOnMs': vibOnMs, 'vibOffMs': vibOffMs,
         'vibDurSec': vibDurSec, 'leadMin': leadMin,
+        'tags': tags.join(','), 'sortOrder': sortOrder, 'quadrant': quadrant,
+        'updatedAtMs': updatedAtMs,
       };
   static Task fromMap(Map m) => Task(
-        id: m['id'] as int?, title: m['title'] as String, note: m['note'] as String? ?? '',
+        id: m['id'] as int?, title: m['title'] as String? ?? '', note: m['note'] as String? ?? '',
         catId: m['catId'] as int? ?? 0, priority: m['priority'] as int? ?? 1,
         dueMs: m['dueMs'] as int?, repeat: m['repeat'] as String? ?? 'none',
         done: (m['done'] as int? ?? 0) == 1, doneAtMs: m['doneAtMs'] as int?,
@@ -78,8 +90,24 @@ class Task {
         vibOffMs: m['vibOffMs'] as int? ?? -1,
         vibDurSec: m['vibDurSec'] as int? ?? -1,
         leadMin: m['leadMin'] as int? ?? 0,
+        tags: (m['tags'] as String? ?? '').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+        sortOrder: m['sortOrder'] as int? ?? 0,
+        quadrant: m['quadrant'] as int? ?? 0,
+        updatedAtMs: m['updatedAtMs'] as int? ?? 0,
       );
   DateTime? get due => dueMs == null ? null : DateTime.fromMillisecondsSinceEpoch(dueMs!);
+
+  // 象限自动判定：手动指定(1~4)优先；未指定时 高优/24h内=重要或紧急 组合
+  int effectiveQuadrant() {
+    if (quadrant >= 1 && quadrant <= 4) return quadrant;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final urgent = (dueMs != null && dueMs! - now <= 86400000) || priority == 2;
+    final important = priority >= 1 || quadrant != 0;
+    if (important && urgent) return 1;
+    if (important && !urgent) return 2;
+    if (!important && urgent) return 3;
+    return 4;
+  }
 }
 
 class NoteDoc { int? id; String filename; NoteDoc({this.id, required this.filename}); }
@@ -93,12 +121,60 @@ class NoteChunk {
   NoteChunk({this.id, required this.docId, required this.groupId, required this.text, this.ord = 0});
 }
 
+class Habit {
+  int? id; String name; int color; int createdMs; int archived;
+  Habit({this.id, required this.name, this.color = 1, this.createdMs = 0, this.archived = 0});
+  Map<String, Object?> toMap() => {
+    'id': id, 'name': name, 'color': color, 'createdMs': createdMs, 'archived': archived,
+  };
+  static Habit fromMap(Map m) => Habit(
+    id: m['id'] as int?, name: m['name'] as String? ?? '',
+    color: m['color'] as int? ?? 1, createdMs: m['createdMs'] as int? ?? 0,
+    archived: m['archived'] as int? ?? 0);
+}
+
+class TaskTemplate {
+  int? id; String name; int catId; int priority; List<SubItem> items; int createdMs;
+  TaskTemplate({this.id, required this.name, this.catId = 0, this.priority = 1,
+    List<SubItem>? items, this.createdMs = 0}) : items = items ?? [];
+  Map<String, Object?> toMap() => {
+    'id': id, 'name': name, 'catId': catId, 'priority': priority,
+    'itemsJson': jsonEncode(items.map((e) => {'t': e.text}).toList()), 'createdMs': createdMs,
+  };
+  static TaskTemplate fromMap(Map m) => TaskTemplate(
+    id: m['id'] as int?, name: m['name'] as String? ?? '',
+    catId: m['catId'] as int? ?? 0, priority: m['priority'] as int? ?? 1,
+    items: ((jsonDecode(m['itemsJson'] as String? ?? '[]') as List)).map(SubItem.fromJson).toList(),
+    createdMs: m['createdMs'] as int? ?? 0);
+}
+
 class DB {
   static Database? _db;
+  static String? _resolvedPath;
+
+  static bool get isDesktop =>
+      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+  static Future<String> dbFilePath() async {
+    if (_resolvedPath != null) return _resolvedPath!;
+    if (isDesktop) {
+      final dir = await getApplicationSupportDirectory();
+      _resolvedPath = join(dir.path, 'huixiang.db');
+    } else {
+      final dir = await getDatabasesPath();
+      _resolvedPath = join(dir, 'huixiang.db');
+    }
+    return _resolvedPath!;
+  }
+
   static Future<Database> get db async {
     if (_db != null) return _db!;
-    final dir = await getDatabasesPath();
-    _db = await openDatabase(join(dir, 'huixiang.db'), version: 5,
+    if (isDesktop) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
+    final path = await dbFilePath();
+    _db = await openDatabase(path, version: 6,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
@@ -107,7 +183,8 @@ class DB {
           'repeat TEXT, done INTEGER, doneAtMs INTEGER, deletedAtMs INTEGER, subs TEXT,'
           'color INTEGER DEFAULT 0, alertMode INTEGER DEFAULT 0, taskSound TEXT,'
           'vibProfile INTEGER DEFAULT 0, vibOnMs INTEGER DEFAULT -1,'
-          'vibOffMs INTEGER DEFAULT -1, vibDurSec INTEGER DEFAULT -1, leadMin INTEGER DEFAULT 0)');
+          'vibOffMs INTEGER DEFAULT -1, vibDurSec INTEGER DEFAULT -1, leadMin INTEGER DEFAULT 0,'
+          "tags TEXT DEFAULT '', sortOrder INTEGER DEFAULT 0, quadrant INTEGER DEFAULT 0, updatedAtMs INTEGER DEFAULT 0)");
       await d.execute('CREATE TABLE docs(id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT)');
       await d.execute('CREATE TABLE groups(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ord INTEGER)');
       await d.execute('CREATE TABLE chunks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
@@ -118,17 +195,15 @@ class DB {
           'catId INTEGER, chunkId INTEGER, ord INTEGER)');
       await d.execute('CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'ts INTEGER, action TEXT, detail TEXT)');
-      // 默认分类
+      await _createV6Tables(d);
       for (final n in ['每日定课', '工作', '生活', '购物']) {
         await d.insert('cats', Cat(name: n, ord: 0).toMap()..remove('id'));
       }
       await d.insert('groups', NoteGroup(name: '未分组').toMap()..remove('id'));
     }, onUpgrade: (d, oldV, newV) async {
-      // v1 → v2：任务新增「颜色」列（老数据默认 0 无色）
       if (oldV < 2) {
         await d.execute('ALTER TABLE tasks ADD COLUMN color INTEGER DEFAULT 0');
       }
-      // v2 → v3：任务新增「提醒方式」与「自定义提醒音」列
       if (oldV < 3) {
         await d.execute('ALTER TABLE tasks ADD COLUMN alertMode INTEGER DEFAULT 0');
         await d.execute('ALTER TABLE tasks ADD COLUMN taskSound TEXT');
@@ -144,9 +219,32 @@ class DB {
         await d.execute('CREATE TABLE IF NOT EXISTS history('
             'id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, action TEXT, detail TEXT)');
       }
+      if (oldV < 6) {
+        for (final col in const [
+          "tags TEXT DEFAULT ''",
+          'sortOrder INTEGER DEFAULT 0',
+          'quadrant INTEGER DEFAULT 0',
+          'updatedAtMs INTEGER DEFAULT 0',
+        ]) {
+          try { await d.execute('ALTER TABLE tasks ADD COLUMN $col'); } catch (_) {}
+        }
+        await _createV6Tables(d);
+      }
     });
     return _db!;
   }
+
+  static Future<void> _createV6Tables(Database d) async {
+    await d.execute('CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT,'
+        'name TEXT, color INTEGER DEFAULT 1, createdMs INTEGER DEFAULT 0, archived INTEGER DEFAULT 0)');
+    await d.execute('CREATE TABLE IF NOT EXISTS habit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,'
+        'habitId INTEGER, dayKey TEXT, ts INTEGER DEFAULT 0)');
+    await d.execute('CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY AUTOINCREMENT,'
+        'name TEXT, catId INTEGER DEFAULT 0, priority INTEGER DEFAULT 1, itemsJson TEXT, createdMs INTEGER DEFAULT 0)');
+    await d.execute('CREATE TABLE IF NOT EXISTS focus_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,'
+        'taskId INTEGER, taskTitle TEXT, minutes INTEGER DEFAULT 0, ts INTEGER DEFAULT 0)');
+  }
+
 
   // ---- 分类 ----
   static Future<List<Cat>> cats() async {
@@ -165,7 +263,7 @@ class DB {
   }
   static Future<void> reorderCats(List<int> ids) async {
     final d = await db;
-    final batch = (await d).batch();
+    final batch = d.batch();
     for (var i = 0; i < ids.length; i++) {
       batch.update('cats', {'ord': i}, where: 'id=?', whereArgs: [ids[i]]);
     }
@@ -199,28 +297,47 @@ class DB {
 
   // ---- 任务 ----
   static Future<List<Task>> tasks({bool trash = false}) async {
-    final r = await (await db).query('tasks', orderBy: 'dueMs IS NULL, dueMs, priority DESC, id');
+    final r = await (await db).query('tasks', orderBy: 'sortOrder ASC, id ASC');
     return r.map(Task.fromMap).where((t) => trash
         ? t.deletedAtMs != null
         : t.deletedAtMs == null).toList();
   }
   static Future<int> addTask(Task t, {bool log = true}) async {
-    final id = await (await db).insert('tasks', t.toMap()..remove('id'));
+    if (t.updatedAtMs == 0) t.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    final d = await db;
+    if (t.sortOrder == 0) {
+      final r = await d.rawQuery('SELECT COALESCE(MAX(sortOrder), 0) + 1 FROM tasks');
+      if (r.isNotEmpty) t.sortOrder = (r.first.values.first as num?)?.toInt() ?? 1;
+    }
+    final id = await d.insert('tasks', t.toMap()..remove('id'));
     t.id = id;
     if (log) await logHistory('新建', '「${t.title}」');
     return id;
   }
   static Future<void> updateTask(Task t, {bool log = true}) async {
+    t.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
     await (await db).update('tasks', t.toMap(), where: 'id=?', whereArgs: [t.id]);
     if (log) await logHistory('修改', '「${t.title}」');
   }
+  static Future<void> reorderTasks(List<int> orderedIds) async {
+    final d = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final batch = d.batch();
+    for (var i = 0; i < orderedIds.length; i++) {
+      batch.update('tasks', {'sortOrder': i + 1, 'updatedAtMs': now},
+          where: 'id=?', whereArgs: [orderedIds[i]]);
+    }
+    await batch.commit();
+  }
   static Future<void> softDelTask(int id) async {
-    await (await db).update('tasks', {'deletedAtMs': DateTime.now().millisecondsSinceEpoch},
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await (await db).update('tasks', {'deletedAtMs': now, 'updatedAtMs': now},
         where: 'id=?', whereArgs: [id]);
     await logHistory('删除(进回收站)', '任务 #$id');
   }
   static Future<void> restoreTask(int id) async {
-    await (await db).update('tasks', {'deletedAtMs': null}, where: 'id=?', whereArgs: [id]);
+    await (await db).update('tasks', {'deletedAtMs': null, 'updatedAtMs': DateTime.now().millisecondsSinceEpoch},
+        where: 'id=?', whereArgs: [id]);
     await logHistory('从回收站恢复', '任务 #$id');
   }
   static Future<void> purgeTask(int id) async =>
@@ -230,7 +347,6 @@ class DB {
     t.done = !t.done;
     t.doneAtMs = t.done ? DateTime.now().millisecondsSinceEpoch : null;
     if (t.done && t.repeat != 'none' && t.due != null) {
-      // 重复任务：完成后生成下一次
       final d = t.due!;
       DateTime next;
       switch (t.repeat) {
@@ -242,13 +358,72 @@ class DB {
       final nt = Task(
           title: t.title, note: t.note, catId: t.catId, priority: t.priority,
           dueMs: next.millisecondsSinceEpoch, repeat: t.repeat,
-          subs: t.subs.map((s) => SubItem(s.text)).toList(), color: t.color);
+          subs: t.subs.map((s) => SubItem(s.text)).toList(), color: t.color,
+          tags: List<String>.from(t.tags), quadrant: t.quadrant, alertMode: t.alertMode,
+          leadMin: t.leadMin, taskSound: t.taskSound);
       t.repeat = 'none'; t.dueMs = null;
       await addTask(nt, log: false);
     }
     await updateTask(t, log: false);
     await logHistory(wasDone ? '取消完成' : '完成', '「${t.title}」');
   }
+
+  // ---- 习惯打卡 ----
+  static Future<List<Habit>> habits({bool includeArchived = false}) async {
+    final r = await (await db).query('habits',
+        where: includeArchived ? null : 'archived=0', orderBy: 'createdMs, id');
+    return r.map(Habit.fromMap).toList();
+  }
+  static Future<int> addHabit(String name, int color) async {
+    return (await db).insert('habits', Habit(
+        name: name, color: color, createdMs: DateTime.now().millisecondsSinceEpoch).toMap()..remove('id'));
+  }
+  static Future<void> archiveHabit(int id) async {
+    await (await db).update('habits', {'archived': 1}, where: 'id=?', whereArgs: [id]);
+  }
+  static Future<void> delHabit(int id) async {
+    final d = await db;
+    await d.delete('habit_logs', where: 'habitId=?', whereArgs: [id]);
+    await d.delete('habits', where: 'id=?', whereArgs: [id]);
+  }
+  static Future<Set<String>> habitDayKeys(int habitId) async {
+    final r = await (await db).query('habit_logs', where: 'habitId=?', whereArgs: [habitId]);
+    return r.map((m) => m['dayKey'] as String).toSet();
+  }
+  static Future<void> setHabitDay(int habitId, String dayKey, bool on) async {
+    final d = await db;
+    if (on) {
+      final exist = await d.query('habit_logs', where: 'habitId=? AND dayKey=?', whereArgs: [habitId, dayKey], limit: 1);
+      if (exist.isEmpty) {
+        await d.insert('habit_logs', {'habitId': habitId, 'dayKey': dayKey, 'ts': DateTime.now().millisecondsSinceEpoch});
+      }
+    } else {
+      await d.delete('habit_logs', where: 'habitId=? AND dayKey=?', whereArgs: [habitId, dayKey]);
+    }
+  }
+
+  // ---- 固定模板 ----
+  static Future<List<TaskTemplate>> templates() async {
+    final r = await (await db).query('templates', orderBy: 'createdMs DESC, id DESC');
+    return r.map(TaskTemplate.fromMap).toList();
+  }
+  static Future<int> addTemplate(TaskTemplate t) async {
+    final m = t.toMap()..remove('id');
+    if (t.createdMs == 0) m['createdMs'] = DateTime.now().millisecondsSinceEpoch;
+    return (await db).insert('templates', m);
+  }
+  static Future<void> delTemplate(int id) async =>
+      (await db).delete('templates', where: 'id=?', whereArgs: [id]);
+
+  // ---- 番茄专注记录 ----
+  static Future<void> addFocusSession(int? taskId, String taskTitle, int minutes) async {
+    await (await db).insert('focus_sessions', {
+      'taskId': taskId, 'taskTitle': taskTitle, 'minutes': minutes,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+  static Future<List<Map<String, Object?>>> focusSessions({int limit = 200}) async =>
+      (await db).query('focus_sessions', orderBy: 'ts DESC, id DESC', limit: limit);
 
   // ---- 笔记库 ----
   static Future<List<NoteGroup>> groups() async {
@@ -310,7 +485,7 @@ class DB {
   }
   static Future<String> chunkText(int chunkId) async {
     final r = await (await db).query('chunks', where: 'id=?', whereArgs: [chunkId], limit: 1);
-    return r.isEmpty ? '' : (r.first['text'] as String);
+    return r.isEmpty ? '' : (r.first['text'] as String? ?? '');
   }
   static Future<String> chunkSource(int chunkId) async {
     final r = await (await db).rawQuery(

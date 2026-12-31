@@ -18,8 +18,10 @@ Future<String?> stashAudio(String? pickedPath) async {
   if (!src.existsSync()) return pickedPath;
   try {
     final ext = p.extension(pickedPath).isEmpty ? '.audio' : p.extension(pickedPath);
-    final base = await getExternalStorageDirectory();
-    final dir = Directory(p.join(base!.path, 'sounds'));
+    Directory? base;
+    try { base = await getExternalStorageDirectory(); } catch (_) {}
+    base ??= await getApplicationSupportDirectory();
+    final dir = Directory(p.join(base.path, 'sounds'));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     final dest = p.join(dir.path, 'cat_${DateTime.now().millisecondsSinceEpoch}$ext');
     await src.copy(dest);
@@ -77,10 +79,7 @@ class Util {
   }
 }
 
-Future<String> getDbPath() async {
-  final dir = await getDatabasesPath();
-  return p.join(dir, 'huixiang.db');
-}
+Future<String> getDbPath() async => DB.dbFilePath();
 
 // 任务卡片：可选左侧颜色条（任务颜色），今日/清单共用
 class TaskCard extends StatelessWidget {
