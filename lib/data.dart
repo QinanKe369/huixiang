@@ -38,16 +38,18 @@ class Task {
   int? doneAtMs;
   int? deletedAtMs; // 非 null = 在回收站
   List<SubItem> subs;
+  int color; // 任务颜色：0 无 1 紫 2 红 3 黄 4 绿 5 蓝
   Task({
     this.id, required this.title, this.note = '', required this.catId,
     this.priority = 1, this.dueMs, this.repeat = 'none', this.done = false,
-    this.doneAtMs, this.deletedAtMs, List<SubItem>? subs,
+    this.doneAtMs, this.deletedAtMs, List<SubItem>? subs, this.color = 0,
   }) : subs = subs ?? [];
 
   Map<String, Object?> toMap() => {
         'id': id, 'title': title, 'note': note, 'catId': catId, 'priority': priority,
         'dueMs': dueMs, 'repeat': repeat, 'done': done ? 1 : 0, 'doneAtMs': doneAtMs,
         'deletedAtMs': deletedAtMs, 'subs': jsonEncode(subs.map((s) => s.toJson()).toList()),
+        'color': color,
       };
   static Task fromMap(Map m) => Task(
         id: m['id'] as int?, title: m['title'] as String, note: m['note'] as String? ?? '',
@@ -57,6 +59,7 @@ class Task {
         deletedAtMs: m['deletedAtMs'] as int?,
         subs: ((jsonDecode(m['subs'] as String? ?? '[]') as List))
             .map(SubItem.fromJson).toList(),
+        color: m['color'] as int? ?? 0,
       );
   DateTime? get due => dueMs == null ? null : DateTime.fromMillisecondsSinceEpoch(dueMs!);
 }
@@ -77,13 +80,14 @@ class DB {
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(join(dir, 'huixiang.db'), version: 1,
+    _db = await openDatabase(join(dir, 'huixiang.db'), version: 2,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
       await d.execute('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'title TEXT, note TEXT, catId INTEGER, priority INTEGER, dueMs INTEGER,'
-          'repeat TEXT, done INTEGER, doneAtMs INTEGER, deletedAtMs INTEGER, subs TEXT)');
+          'repeat TEXT, done INTEGER, doneAtMs INTEGER, deletedAtMs INTEGER, subs TEXT,'
+          'color INTEGER DEFAULT 0)');
       await d.execute('CREATE TABLE docs(id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT)');
       await d.execute('CREATE TABLE groups(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ord INTEGER)');
       await d.execute('CREATE TABLE chunks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
@@ -97,6 +101,11 @@ class DB {
         await d.insert('cats', Cat(name: n, ord: 0).toMap()..remove('id'));
       }
       await d.insert('groups', NoteGroup(name: '未分组').toMap()..remove('id'));
+    }, onUpgrade: (d, oldV, newV) async {
+      // v1 → v2：任务新增「颜色」列（老数据默认 0 无色）
+      if (oldV < 2) {
+        await d.execute('ALTER TABLE tasks ADD COLUMN color INTEGER DEFAULT 0');
+      }
     });
     return _db!;
   }
@@ -166,7 +175,7 @@ class DB {
       final nt = Task(
           title: t.title, note: t.note, catId: t.catId, priority: t.priority,
           dueMs: next.millisecondsSinceEpoch, repeat: t.repeat,
-          subs: t.subs.map((s) => SubItem(s.text)).toList());
+          subs: t.subs.map((s) => SubItem(s.text)).toList(), color: t.color);
       t.repeat = 'none'; t.dueMs = null;
       await addTask(nt);
     }
