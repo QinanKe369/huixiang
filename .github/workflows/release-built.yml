@@ -9,37 +9,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - name: Upload v1.0.2 from completed build
+      - uses: actions/checkout@v4
+        with:
+          ref: 3de6360a77aafd09bbd9ecf72fcee1a43107d6d1
+      - name: Wait for v1.0.4 Android build and upload to Release
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          mkdir -p /tmp/v102
-          gh run download 52985582826 -n huixiang-apk -D /tmp/v102
-          mv /tmp/v102/app-release.apk /tmp/v102/huixiang-v1.0.2.apk
-          gh release create v1.0.2 /tmp/v102/huixiang-v1.0.2.apk --repo QinanKe369/huixiang --target 4f93416827f42065ef64618484840dd3421cc4a3 --title "回响 v1.0.2" --notes "安卓版：小组件主布局白名单修复、一键听常驻粘贴框与预置网页直达卡片。" || true
-          gh release upload v1.0.2 /tmp/v102/huixiang-v1.0.2.apk --repo QinanKe369/huixiang --clobber
-      - name: Wait for v1.0.3 Android and Windows build
-        env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           set -e
           for i in $(seq 1 150); do
-            status=$(gh api repos/QinanKe369/huixiang/actions/runs/52989393557 --jq .status)
-            echo "v1.0.3 status: $status"
+            status=$(gh api repos/QinanKe369/huixiang/actions/runs/52996706003 --jq .status)
+            echo "build status: $status"
             if [ "$status" = "completed" ]; then break; fi
             sleep 10
           done
-          result=$(gh api repos/QinanKe369/huixiang/actions/runs/52989393557 --jq .conclusion)
+          result=$(gh api repos/QinanKe369/huixiang/actions/runs/52996706003 --jq .conclusion)
           if [ "$result" != "success" ]; then echo "Build failed: $result"; exit 1; fi
-      - name: Upload v1.0.3 APK and Windows packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          mkdir -p /tmp/v103/apk /tmp/v103/win
-          gh run download 52989393557 -n huixiang-apk -D /tmp/v103/apk
-          gh run download 52989393557 -n huixiang-windows -D /tmp/v103/win
-          mv /tmp/v103/apk/app-release.apk /tmp/v103/apk/huixiang-v1.0.3.apk
-          gh release create v1.0.3 /tmp/v103/apk/huixiang-v1.0.3.apk --repo QinanKe369/huixiang --target ce69be4570c3d400672c6b6d86ac231a2cc3041f --title "回响 v1.0.3（安卓 + Windows）" --notes "安卓：喜马拉雅网页音频捕获、首个页面播放设置、小组件白名单；Windows：安装包与便携包。" || true
-          gh release upload v1.0.3 /tmp/v103/apk/huixiang-v1.0.3.apk /tmp/v103/win/huixiang-setup-v1.0.3.exe /tmp/v103/win/huixiang-windows-v1.0.3-portable.zip --repo QinanKe369/huixiang --clobber
+          mkdir -p /tmp/v104
+          gh run download 52996706003 -n huixiang-apk -D /tmp/v104
+          mv /tmp/v104/app-release.apk /tmp/v104/huixiang-v1.0.4.apk
+          python3 -c "import zipfile; z=zipfile.ZipFile(/tmp/v104/huixiang-v1.0.4.apk); assert z.testzip() is None; print(ZIP_OK, len(z.namelist()))"
+          gh release create v1.0.4 /tmp/v104/huixiang-v1.0.4.apk --repo QinanKe369/huixiang --target 3de6360a77aafd09bbd9ecf72fcee1a43107d6d1 --title "回响 v1.0.4（修复华为桌面小组件加载）" --notes "移除 RemoteViews 非白名单 Space 控件，全部布局仅保留 LinearLayout/FrameLayout/TextView；同时包含 v1.0.3 一键听增强。" || true
+          gh release upload v1.0.4 /tmp/v104/huixiang-v1.0.4.apk --repo QinanKe369/huixiang --clobber
