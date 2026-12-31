@@ -161,19 +161,24 @@ Future<String> scheduleTask(Task t, {String? body}) async {
             UILocalNotificationDateInterpretation.absoluteTime,
       );
       return '已排程(精确)';
-    } catch (_) {
-      // 落到下面 inexact 兜底
+    } catch (e) {
+      await saveSchedLog('任务「${t.title}」精确排程报错：$e（改走非精确）');
     }
   }
-  await plugin.zonedSchedule(
-    t.id ?? 0, '该做啦 · ${t.title}', body ?? t.title,
-    target,
-    NotificationDetails(android: details),
-    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-    uiLocalNotificationDateInterpretation:
-        UILocalNotificationDateInterpretation.absoluteTime,
-  );
-  return canExact ? '已排程(降级)' : '已排程(非精确)';
+  try {
+    await plugin.zonedSchedule(
+      t.id ?? 0, '该做啦 · ${t.title}', body ?? t.title,
+      target,
+      NotificationDetails(android: details),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
+    );
+    return canExact ? '已排程(降级)' : '已排程(非精确·权限缺)';
+  } catch (e) {
+    await saveSchedLog('任务「${t.title}」排程失败：$e');
+    return '排程失败：$e';
+  }
 }
 
 Future<void> cancelTask(int id) async => plugin.cancel(id);
@@ -189,6 +194,8 @@ Future<void> rescheduleAll() async {
   } catch (_) {
     return; // 数据库还没就绪（首次冷启动），先不排
   }
+  int scheduled = 0;
+  String lastResult = '';
   for (final t in tasks) {
     if (t.due == null || t.done) continue;
     if (t.due!.isBefore(DateTime.now())) continue;
@@ -203,27 +210,118 @@ Future<void> rescheduleAll() async {
       body = t.title; // 回响取话失败就退回纯标题，绝不让它中断提醒调度
     }
     try {
-      await scheduleTask(t, body: body);
-    } catch (_) {}
+      lastResult = await scheduleTask(t, body: body);
+      if (lastResult.startsWith('已排程')) scheduled++;
+    } catch (e) {
+      lastResult = '异常：$e';
+      await saveSchedLog('任务「${t.title}」调度异常：$e');
+    }
+  }
+  await saveSchedLog('本次共排上 $scheduled 条未来提醒（末条结果：$lastResult）');
+}
+
+// 把排程结果/报错写进本地，设置页直接显示出来（不再静默失败）
+Future<void> saveSchedLog(String s) async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    final now = DateTime.now();
+    final stamp = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    await p.setString('lastSchedLog', '$stamp  $s');
+  } catch (_) {}
+}
+Future<String> lastSchedLog() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    return p.getString('lastSchedLog') ?? '还没有排程记录（点下面的测试按钮生成一条）';
+  } catch (e) {
+    return '读取记录失败：$e';
   }
 }
 
-// 测试提醒：N 秒后触发（设置页用，当场验证振动/铃声）
-Future<void> testNotifyAfter(int seconds, {bool vibrateOnly = false}) async {
+// 立刻发一条通知（不经闹钟），用于判断通知权限与渠道振动是否正常
+Future<String> showTestNow({bool vibrateOnly = true}) async {
+  try {
+    final details = await _buildDetails(vibrateOnly: vibrateOnly, channelId: 'test_now_v1', channelName: '测试通知');
+    await plugin.show(
+      999010, '回响 · 立即测试通知',
+      vibrateOnly ? '看到这条并震动 = 通知权限和振动都正常' : '看到这条并响铃 = 声音和振动都正常',
+      NotificationDetails(android: details),
+    );
+    final s = vibrateOnly ? '已立即发送一条【仅振动】测试通知' : '已立即发送一条【响铃+振动】测试通知';
+    await saveSchedLog(s);
+    return s;
+  } catch (e) {
+    await saveSchedLog('立即测试失败：$e');
+    return '立即测试失败：$e';
+  }
+}
+
+Future<AndroidNotificationDetails> _buildDetails({required bool vibrateOnly, required String channelId, required String channelName}) async {
+  final prefs = await SharedPreferences.getInstance();
+  final vibGlobal = prefs.getBool('vibrate') ?? true;
+  final vibrate = vibrateOnly ? true : vibGlobal;
+  final pattern = Int64List.fromList([0, 600, 200, 600, 200, 600]);
+  try {
+    await _androidImpl?.createNotificationChannel(AndroidNotificationChannel(
+      channelId, channelName,
+      description: '回响自检测试渠道',
+      importance: Importance.max,
+      playSound: !vibrateOnly,
+      enableVibration: vibrate,
+      vibrationPattern: pattern,
+    ));
+  } catch (_) {}
+  return AndroidNotificationDetails(
+    channelId, channelName,
+    importance: Importance.max,
+    priority: Priority.max,
+    playSound: !vibrateOnly,
+    enableVibration: vibrate,
+    vibrationPattern: pattern,
+    category: AndroidNotificationCategory.reminder,
+    styleInformation: const BigTextStyleInformation(''),
+  );
+}
+
+// 定时测试：优先用精确闹钟（准点），失败则降级并记录原因
+Future<String> testNotifyAfter(int seconds, {bool vibrateOnly = true}) async {
   final d = DateTime.now().add(Duration(seconds: seconds));
-  final t = Task(
-    id: 999001, title: '测试提醒：如果你看到这条并感到振动，说明提醒正常',
-    catId: 0, alertMode: vibrateOnly ? 1 : 2,
-    dueMs: d.millisecondsSinceEpoch,
-  );
-  await _detailsFor(null, t);
-  final details = await _detailsFor(null, t);
-  await plugin.zonedSchedule(
-    999001, '回响 · 测试提醒', '如果你看到这条通知并感到振动，说明提醒已经通了',
-    tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, d.millisecondsSinceEpoch),
-    NotificationDetails(android: details),
-    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-    uiLocalNotificationDateInterpretation:
-        UILocalNotificationDateInterpretation.absoluteTime,
-  );
+  final details = await _buildDetails(
+      vibrateOnly: vibrateOnly,
+      channelId: vibrateOnly ? 'test_timer_vib' : 'test_timer_sound',
+      channelName: vibrateOnly ? '定时振动测试' : '定时铃声测试');
+  final target = tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, d.millisecondsSinceEpoch);
+  final impl = _androidImpl;
+  bool canExact = false;
+  try { canExact = await impl?.canScheduleExactNotifications() ?? false; } catch (_) {}
+  try {
+    if (canExact) {
+      await plugin.zonedSchedule(
+        999011, '回响 · 定时测试提醒', vibrateOnly ? '定时测试：这条到了并震动 = 准点提醒已打通' : '定时测试：这条到了并响铃 = 准点提醒已打通',
+        target, NotificationDetails(android: details),
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      final s = '已排程【精确】${seconds}秒后的测试，请退回桌面等待';
+      await saveSchedLog(s);
+      return s;
+    }
+  } catch (e) {
+    await saveSchedLog('精确排程报错，尝试降级：$e');
+  }
+  try {
+    await plugin.zonedSchedule(
+      999011, '回响 · 定时测试提醒', '定时测试（非精确模式）',
+      target, NotificationDetails(android: details),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+    );
+    final s = canExact ? '精确排程失败，已降级为非精确（可能延迟几分钟）' : '精确闹钟权限未授予，已降级为非精确（会延迟几分钟才响！请点「授权精确闹钟」）';
+    await saveSchedLog(s);
+    return s;
+  } catch (e) {
+    final s = '排程失败：$e';
+    await saveSchedLog(s);
+    return s;
+  }
 }
