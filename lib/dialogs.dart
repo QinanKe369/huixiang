@@ -10,13 +10,14 @@ import 'ai.dart';
 import 'util.dart';
 
 // ---- 快速录入弹层 ----
-Future<void> openQuickAdd(BuildContext context, VoidCallback onChanged) =>
+Future<void> openQuickAdd(BuildContext context, VoidCallback onChanged, {int? initialCatId}) =>
     showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) =>
-        _QuickAddSheet(onChanged: onChanged));
+        _QuickAddSheet(onChanged: onChanged, initialCatId: initialCatId));
 
 class _QuickAddSheet extends StatefulWidget {
   final VoidCallback onChanged;
-  const _QuickAddSheet({required this.onChanged});
+  final int? initialCatId;
+  const _QuickAddSheet({required this.onChanged, this.initialCatId});
   @override
   State<_QuickAddSheet> createState() => _QuickAddSheetState();
 }
@@ -29,6 +30,23 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   bool aiBusy = false;
   bool saving = false; // 保存中：按钮转圈并禁止重复点击，避免重复录入
   ParsedInput? parsed;
+  List<Cat> cats = [];
+  int selCat = 0;
+  int alertMode = 0; // 0 跟随分类 1 仅振动 2 响铃+振动
+
+  @override
+  void initState() {
+    super.initState();
+    selCat = widget.initialCatId ?? 0;
+    _loadCats();
+  }
+  Future<void> _loadCats() async {
+    cats = await DB.cats();
+    if (!mounted) return;
+    setState(() {
+      if (cats.isNotEmpty && selCat == 0) selCat = cats.first.id!;
+    });
+  }
 
   void _refreshParse() => setState(() => parsed = parseQuick(ctrl.text));
 
@@ -70,13 +88,14 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
     if (saving) return;
     setState(() => saving = true);
     try {
+      final newCat = selCat;
       if (aiDrafts.isNotEmpty) {
         // 保存 AI 拆句草稿
         for (final d in aiDrafts) {
           final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
-          await DB.addTask(Task(title: p.title, catId: 0,
+          await DB.addTask(Task(title: p.title, catId: newCat,
               priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
-              repeat: p.repeat));
+              repeat: p.repeat, alertMode: alertMode));
         }
       } else {
         final p = parseQuick(ctrl.text);
@@ -87,8 +106,9 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
           return;
         }
         await DB.addTask(Task(
-          title: p.title, catId: 0, priority: p.priority,
+          title: p.title, catId: newCat, priority: p.priority,
           dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
+          alertMode: alertMode,
         ));
       }
       widget.onChanged(); // 先通知首页刷新（此刻已写库）
@@ -127,6 +147,36 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
                 for (final c in parsed!.chips) Chip(label: Text(c, style: const TextStyle(fontSize: 11)),
                     visualDensity: VisualDensity.compact),
               ])),
+            const SizedBox(height: 12),
+            // 分类选择：让用户明确知道这条会存进哪个分类
+            Row(children: [
+              Text('分类：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+              const SizedBox(width: 6),
+              Expanded(child: Wrap(spacing: 6, runSpacing: 4, children: [
+                for (final c in cats)
+                  ChoiceChip(
+                    label: Text(c.name, style: const TextStyle(fontSize: 11)),
+                    selected: selCat == c.id,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => selCat = c.id!),
+                  ),
+              ])),
+            ]),
+            const SizedBox(height: 8),
+            // 提醒方式选择
+            Row(children: [
+              Text('提醒：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+              const SizedBox(width: 6),
+              Expanded(child: Wrap(spacing: 6, runSpacing: 4, children: [
+                for (final e in const [(0, '跟随分类'), (2, '响铃+振动'), (1, '仅振动')])
+                  ChoiceChip(
+                    label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                    selected: alertMode == e.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => alertMode = e.$1),
+                  ),
+              ])),
+            ]),
             const SizedBox(height: 8),
             Row(children: [
               Expanded(child: FilledButton.icon(
@@ -229,8 +279,15 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   Future<void> _save() async {
     t.title = titleCtrl.text.trim().isEmpty ? t.title : titleCtrl.text.trim();
     t.note = noteCtrl.text;
-    await DB.updateTask(t);
-    Navigator.pop(context, true);
+    try {
+      await DB.updateTask(t);
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$e')));
+      }
+    }
   }
   Widget _colorDot(BuildContext context, int idx) {
     final sel = t.color == idx;
@@ -304,6 +361,40 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                   t.due == null ? '设置提醒时间' : '提醒：${Util.fmtDue(t.due)}')),
               if (t.due != null) IconButton(icon: const Icon(Icons.clear, size: 16),
                   onPressed: () => setState(() => t.dueMs = null)),
+            ]),
+            // 提醒方式（任务级）
+            const SizedBox(height: 4),
+            Text('提醒方式', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final e in const [(0, '跟随分类'), (2, '响铃+振动'), (1, '仅振动'), (3, '静音')])
+                ChoiceChip(
+                  label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                  selected: t.alertMode == e.$1,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => t.alertMode = e.$1),
+                ),
+            ]),
+            Row(children: [
+              Icon(Icons.music_note, size: 18, color: Util.purple(context)),
+              Expanded(child: Text(
+                (t.taskSound != null && t.taskSound!.isNotEmpty)
+                    ? '自定义音乐：${t.taskSound!.split('/').last}'
+                    : '自定义音乐：未设置（用分类/系统音）',
+                style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)),
+              if (t.taskSound != null && t.taskSound!.isNotEmpty)
+                IconButton(icon: const Icon(Icons.close, size: 16),
+                    onPressed: () => setState(() => t.taskSound = null)),
+              TextButton(onPressed: () async {
+                final p = await pickAudioPath();
+                if (p != null) {
+                  final stashed = await stashAudio(p);
+                  setState(() {
+                    t.taskSound = stashed ?? p;
+                    if (t.alertMode == 1 || t.alertMode == 3) t.alertMode = 2;
+                  });
+                }
+              }, child: const Text('选音乐')),
             ]),
             // 子任务
             Text('子任务', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
