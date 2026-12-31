@@ -589,6 +589,8 @@ class _LinkListenPageState extends State<LinkListenPage> {
   bool _parsing = false;
   bool _triedAutoParse = false;
   bool _triedAutoPlayJs = false;
+  bool _useDesktopUa = false;
+  String _curUrl = '';
   String _pageTitle = '';
   String? _hintMsg;
 
@@ -596,7 +598,12 @@ class _LinkListenPageState extends State<LinkListenPage> {
   void initState() {
     super.initState();
     final url = widget.item['value'] as String? ?? 'https://www.ximalaya.com';
+    _curUrl = url;
+    _useDesktopUa = isXimalayaUrl(url);
     _wc = WebViewController()
+      ..setUserAgent(_useDesktopUa
+          ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+          : 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36')
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(NavigationDelegate(
@@ -637,17 +644,20 @@ class _LinkListenPageState extends State<LinkListenPage> {
             _triedAutoParse = true;
             _resolveAndPlay(silent: true);
           }
+          await _hideAppBanners();
+          Future.delayed(const Duration(seconds: 2), () { if (mounted) _hideAppBanners(); });
           if (!_triedAutoPlayJs) {
             _triedAutoPlayJs = true;
             Future.delayed(const Duration(milliseconds: 1600), () { if (mounted) _jsTryPlay(true); });
           }
         },
-      ))
-      ..loadRequest(Uri.parse(url));
+      ));
     final plat = _wc.platform;
     if (plat is AndroidWebViewController) {
+      // 必须在首个网页请求前设置，否则首个播放器仍可能被系统拦截自动播放。
       plat.setMediaPlaybackRequiresUserGesture(false);
     }
+    _wc.loadRequest(Uri.parse(url));
   }
 
   Future<void> _resolveAndPlay({bool silent = false}) async {
@@ -660,7 +670,7 @@ class _LinkListenPageState extends State<LinkListenPage> {
     if (!mounted) return;
     setState(() => _parsing = false);
     if (list.isEmpty) {
-      setState(() => _hintMsg = '网页内没抓到可直接播放的音频直链（可能是会员/受保护音频）。你可以直接点下方网页里的播放按钮收听，或点「尝试播放本页音频」帮我点。');
+      setState(() => _hintMsg = '网页受平台保护没抓到静态音频直链。你直接点下方网页里的播放键就能听；响了以后再点上方「接本页声音连播」，就能接进回响播放器自动连着听、记进度。');
       return;
     }
     widget.item['tracks'] = list.map((e) => {'title': e['title'], 'url': e['url']}).toList();
@@ -691,14 +701,27 @@ class _LinkListenPageState extends State<LinkListenPage> {
 
   Future<void> _grabAudioFromWeb() async {
     try {
-      final res = await _wc.runJavaScriptReturningResult(
-          "(function(){var out=[];var a=document.querySelectorAll('audio,video');for(var i=0;i<a.length;i++){if(a[i].src)out.push(a[i].src);}return JSON.stringify(out);})();");
+      final js = r"""(function(){
+        var out = [];
+        function push(u){ if(u && u.indexOf('http')===0 && out.indexOf(u)===-1) out.push(u); }
+        var a = document.querySelectorAll('audio,video');
+        for(var i=0;i<a.length;i++){ if(a[i].currentSrc) push(a[i].currentSrc); if(a[i].src) push(a[i].src); }
+        try {
+          var r = performance.getEntriesByType('resource');
+          for(var k=0;k<r.length;k++){
+            var n = r[k].name || '';
+            if(/\.(m4a|mp3|aac)(\?|$)/i.test(n) || (n.indexOf('xmcdn')>=0 && n.indexOf('.m4a')>=0)) push(n);
+          }
+        } catch(e){}
+        return JSON.stringify(out);
+      })();""";
+      final res = await _wc.runJavaScriptReturningResult(js);
       var raw = res.toString();
       if (raw.startsWith('"') && raw.endsWith('"')) raw = jsonDecode(raw) as String;
       final urls = (jsonDecode(raw) as List).map((e) => e.toString()).where((u) => u.startsWith('http')).toList();
       if (urls.isEmpty) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('本页暂时没探测到已加载的音频。先点一下网页上的播放键让它播几秒，再点这个按钮就能接过来连播记进度。')));
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(duration: Duration(seconds: 4),
+            content: Text('还没探测到音频流。请先点一下网页上的播放键让它响起来，播放几秒后再点这个按钮，就能把声音接进播放器连播记进度。')));
         return;
       }
       final tracks = [for (final u in urls) {'title': widget.item['name'] as String? ?? '网页声音', 'url': u}];
@@ -715,6 +738,28 @@ class _LinkListenPageState extends State<LinkListenPage> {
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('抓取失败：$e')));
     }
+  }
+
+  // 清掉网页「去 App 听 / 下载 App」浮层遮罩，露出底下的网页播放器
+  Future<void> _hideAppBanners() async {
+    const js = r"""(function(){
+      try {
+        document.body.style.overflow = 'auto';
+        document.documentElement.style.overflow = 'auto';
+        var els = document.querySelectorAll('div,section,aside');
+        for (var i=0;i<els.length;i++){
+          var e = els[i];
+          var st = window.getComputedStyle(e);
+          var z = parseInt(st.zIndex || '0');
+          var txt = (e.innerText || '').trim();
+          if ((st.position === 'fixed' || st.position === 'sticky') && z >= 50 && txt.length > 0 && txt.length < 200 &&
+              (txt.indexOf('打开App')>=0 || txt.indexOf('打开 App')>=0 || txt.indexOf('下载App')>=0 || txt.indexOf('去App')>=0 || txt.indexOf('APP内')>=0 || txt.indexOf('App内')>=0)) {
+            e.style.display = 'none';
+          }
+        }
+      } catch(e){}
+    })();""";
+    try { await _wc.runJavaScript(js); } catch (_) {}
   }
 
   Future<void> _openExternal() async {
@@ -736,6 +781,13 @@ class _LinkListenPageState extends State<LinkListenPage> {
     return Scaffold(
       appBar: AppBar(title: Text(widget.item['name'] as String? ?? '直接听', overflow: TextOverflow.ellipsis),
         actions: [
+          TextButton(onPressed: () {
+            setState(() => _useDesktopUa = !_useDesktopUa);
+            _wc.setUserAgent(_useDesktopUa
+                ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+                : 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36');
+            _wc.loadRequest(Uri.parse(_curUrl));
+          }, child: Text(_useDesktopUa ? '电脑网页' : '手机网页', style: TextStyle(fontSize: 12, color: Util.purple(context)))),
           IconButton(tooltip: '刷新页面', icon: const Icon(Icons.refresh), onPressed: () => _wc.reload()),
         ]),
       body: Column(children: [

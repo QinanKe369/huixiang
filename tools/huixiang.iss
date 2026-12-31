@@ -1,11 +1,11 @@
 [Setup]
 AppName=回响
-AppVersion=1.0.0
+AppVersion=1.0.3
 AppPublisher=Huixiang
 DefaultDirName={autopf}\Huixiang
 DefaultGroupName=回响
 OutputDir=.
-OutputBaseFilename=huixiang-setup-v1.0.0
+OutputBaseFilename=huixiang-setup-v1.0.3
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest

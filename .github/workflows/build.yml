@@ -239,7 +239,7 @@ jobs:
       - name: 打便携压缩包
         shell: powershell
         run: |
-          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "huixiang-windows-v1.0.0-portable.zip" -Force
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "huixiang-windows-v1.0.3-portable.zip" -Force
 
       - name: 制作 exe 安装包（Inno Setup）
         shell: powershell
@@ -249,7 +249,7 @@ jobs:
           if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           Copy-Item "tools\huixiang.iss" -Destination "huixiang_build.iss" -Force
           & $iscc "huixiang_build.iss"
-          if (-not (Test-Path "huixiang-setup-v1.0.0.exe")) { throw "installer not produced" }
+          if (-not (Test-Path "huixiang-setup-v1.0.3.exe")) { throw "installer not produced" }
 
       - name: 上传 Windows 产物
         if: success()
@@ -258,5 +258,5 @@ jobs:
           name: huixiang-windows
           if-no-files-found: error
           path: |
-            huixiang-windows-v1.0.0-portable.zip
-            huixiang-setup-v1.0.0.exe
+            huixiang-windows-v1.0.3-portable.zip
+            huixiang-setup-v1.0.3.exe
