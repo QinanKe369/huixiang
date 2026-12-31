@@ -137,7 +137,8 @@ class _TodayPageState extends State<TodayPage> {
 class ListsPage extends StatefulWidget {
   final VoidCallback onChanged;
   final int rev;
-  const ListsPage({super.key, required this.onChanged, this.rev = 0});
+  final ValueChanged<int>? onSelCat;
+  const ListsPage({super.key, required this.onChanged, this.rev = 0, this.onSelCat});
   @override
   State<ListsPage> createState() => _ListsPageState();
 }
@@ -223,7 +224,10 @@ class _ListsPageState extends State<ListsPage> {
               child: ChoiceChip(
                 label: Text(c.name),
                 selected: selCat == c.id,
-                onSelected: (_) => setState(() => selCat = c.id!),
+                onSelected: (_) {
+                  setState(() => selCat = c.id!);
+                  widget.onSelCat?.call(c.id!);
+                },
               ),
             )),
           const Padding(padding: EdgeInsets.only(right: 6)),
@@ -500,6 +504,55 @@ class _SettingsPageState extends State<SettingsPage> {
                 ])));
               if (sel != null && mounted) await editCatAlert(context, sel);
             }),
+        Card(
+          margin: const EdgeInsets.symmetric(vertical: 6),
+          child: Padding(padding: const EdgeInsets.all(12), child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('提醒自检（重要：不响先来这儿测）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.ink(context))),
+              const SizedBox(height: 4),
+              Text('先点「10秒后测试振动」，然后退回手机桌面或锁屏等待，看会不会震动。',
+                  style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.5)),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(child: OutlinedButton(onPressed: () async {
+                  try {
+                    await testNotifyAfter(10, vibrateOnly: true);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已排 10 秒后的振动测试，现在请退回手机桌面等 10 秒')));
+                  } catch (e) {
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('测试排程失败：$e')));
+                  }
+                }, child: const Text('10秒后测试振动'))),
+                const SizedBox(width: 8),
+                Expanded(child: OutlinedButton(onPressed: () async {
+                  try {
+                    await testNotifyAfter(10, vibrateOnly: false);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已排 10 秒后的响铃+振动测试，请退回手机桌面等待')));
+                  } catch (e) {
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('测试排程失败：$e')));
+                  }
+                }, child: const Text('10秒测试铃声'))),
+              ]),
+              TextButton(onPressed: () async {
+                final ok = await requestAllNotifyPermissions();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(ok ? '通知与精确闹钟权限已就绪' : '有权限未授予，请按下方小米设置步骤手动开启')));
+              }, child: const Text('检查并申请通知/精确闹钟权限')),
+              Divider(height: 18),
+              Text(
+                '若测试也不响，请按小米系统设置检查（缺一不可）：\n'
+                '① 手机「设置 → 应用管理 → 回响 → 通知管理」：总开关打开，提醒分类设为「重要」\n'
+                '② 同页面「省电策略」选「无限制」；「自启动管理」里打开回响\n'
+                '③ 手机「设置 → 应用 → 特殊应用权限 → 闹钟和提醒」里允许回响\n'
+                '④ 提醒时别开「勿扰模式」，振动强度在系统声音设置里不要调到 0',
+                style: TextStyle(fontSize: 11, color: Util.ink2(context), height: 1.6)),
+            ]))),
         const Divider(height: 24),
         ListTile(leading: Icon(Icons.delete_outline, color: Util.red(context)),
             title: const Text('回收站'), onTap: () => openTrash(context, widget.onChanged)),
