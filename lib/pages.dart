@@ -63,6 +63,7 @@ class _TodayPageState extends State<TodayPage> {
         t.doneAtMs != null &&
         DateTime.fromMillisecondsSinceEpoch(t.doneAtMs!).day == now.day).toList();
     String catName(int id) { for (final c in cats) { if (c.id == id) return c.name; } return '收件箱'; }
+    Cat? _catOf(int id) { for (final c in cats) { if (c.id == id) return c; } return null; }
     return Scaffold(
       body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
         Text('今天 · 还有 ${today.length} 件事', style: Theme.of(context).textTheme.headlineSmall),
@@ -70,8 +71,25 @@ class _TodayPageState extends State<TodayPage> {
         for (final t in today)
           Dismissible(
             key: ValueKey('td${t.id}'),
-            background: swipeBackground(context, Icons.check_circle, '完成', Util.green(context), Alignment.centerLeft),
-            secondaryBackground: swipeBackground(context, Icons.delete_outline, '删除', Util.red(context), Alignment.centerRight),
+            direction: DismissDirection.horizontal,
+            background: swipeBackground(context, Icons.check_circle, '右滑完成', Util.green(context), Alignment.centerLeft),
+            secondaryBackground: swipeBackground(context, Icons.delete_outline, '左滑删除', Util.red(context), Alignment.centerRight),
+            confirmDismiss: (dir) async {
+              if (dir == DismissDirection.startToEnd) {
+                // 右滑：完成（直接执行，可点对勾撤销）
+                return true;
+              }
+              // 左滑：删除必须先二次确认
+              final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+                title: const Text('删除这个任务？'),
+                content: Text('「${t.title}」将移入回收站，可随时恢复。'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+                  FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+                ],
+              ));
+              return ok == true;
+            },
             onDismissed: (dir) async {
               setState(() => all.removeWhere((x) => x.id == t.id));
               if (dir == DismissDirection.startToEnd) {
@@ -85,10 +103,14 @@ class _TodayPageState extends State<TodayPage> {
                   activeColor: Util.green(context)),
               title: Text(t.title, style: TextStyle(color:
                   t.priority == 2 ? Util.red(context) : Util.ink(context))),
-              subtitle: Text(
+              subtitle: Row(children: [
+                Text(
                   '${Util.fmtDue(t.due)} · ${catName(t.catId)}'
                   '${t.subs.isNotEmpty ? ' · 子任务 ${t.subs.where((s) => s.done).length}/${t.subs.length}' : ''}',
                   style: const TextStyle(fontSize: 12)),
+                const SizedBox(width: 6),
+                CatAlertBadge(cat: _catOf(t.catId), context: context),
+              ]),
               trailing: t.repeat != 'none' ? Icon(Icons.repeat, size: 16, color: Util.ink2(context)) : null,
               onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
             )),
@@ -155,6 +177,7 @@ class _ListsPageState extends State<ListsPage> {
           .showSnackBar(SnackBar(content: Text('删除失败：$e')));
     }
   }
+  Cat? _catOf(int id) { for (final c in cats) { if (c.id == id) return c; } return null; }
   Future<void> _addCat() async {
     final name = await Util.askText(context, '新分类名称');
     if (name == null || name.trim().isEmpty) return;
@@ -211,8 +234,21 @@ class _ListsPageState extends State<ListsPage> {
           for (final t in list)
             Dismissible(
               key: ValueKey('tl${t.id}'),
-              background: swipeBackground(context, Icons.check_circle, '完成', Util.green(context), Alignment.centerLeft),
-              secondaryBackground: swipeBackground(context, Icons.delete_outline, '删除', Util.red(context), Alignment.centerRight),
+              direction: DismissDirection.horizontal,
+              background: swipeBackground(context, Icons.check_circle, '右滑完成', Util.green(context), Alignment.centerLeft),
+              secondaryBackground: swipeBackground(context, Icons.delete_outline, '左滑删除', Util.red(context), Alignment.centerRight),
+              confirmDismiss: (dir) async {
+                if (dir == DismissDirection.startToEnd) return true;
+                final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+                  title: const Text('删除这个任务？'),
+                  content: Text('「${t.title}」将移入回收站，可随时恢复。'),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+                    FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+                  ],
+                ));
+                return ok == true;
+              },
               onDismissed: (dir) async {
                 setState(() => all.removeWhere((x) => x.id == t.id));
                 if (dir == DismissDirection.startToEnd) {
@@ -227,8 +263,12 @@ class _ListsPageState extends State<ListsPage> {
                 title: Text(t.title, style: TextStyle(
                     color: t.done ? Util.ink2(context) : Util.ink(context),
                     decoration: t.done ? TextDecoration.lineThrough : null)),
-                subtitle: Text(t.due == null ? '无时间' : Util.fmtDue(t.due),
-                    style: const TextStyle(fontSize: 12)),
+                subtitle: Row(children: [
+                  Text(t.due == null ? '无时间' : Util.fmtDue(t.due),
+                      style: const TextStyle(fontSize: 12)),
+                  const SizedBox(width: 6),
+                  CatAlertBadge(cat: _catOf(t.catId), context: context),
+                ]),
                 onTap: () => openDetail(context, t, () { _load(); widget.onChanged(); }),
                 onLongPress: () => _del(t),
               )),
