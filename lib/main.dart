@@ -1,16 +1,16 @@
-// main.dart —— 回响 App 入口：底部导航（今天/清单/＋/笔记库/设置）+ 页面左右滑动
+// main.dart —— 回响 App 入口：底部导航 + 页面左右滑动 + 全屏强提醒调度
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'notif.dart';
 import 'pages.dart';
 import 'dialogs.dart';
+import 'data.dart';
+import 'alert_page.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 通知初始化绝不阻塞 App 启动：即使它抛异常也要照常 runApp，避免白屏
-  try {
-    await initNotif();
-  } catch (_) {}
+  try { await initNotif(); } catch (_) {}
   runApp(const HuixiangApp());
 }
 
@@ -30,7 +30,6 @@ class _HuixiangAppState extends State<HuixiangApp> {
     setState(() => dark = p.getBool('dark') ?? false);
   }
   ThemeData _theme(bool d) {
-    // 夜间模式：中性深灰（微信/系统同款路数），不用深绿；卡片浅一档、文字柔灰降刺眼
     final bg = d ? const Color(0xFF2E2E2E) : const Color(0xFFEDF3EA);
     final card = d ? const Color(0xFF383838) : const Color(0xFFFBFDF9);
     final ink = d ? const Color(0xFFDEDEDE) : const Color(0xFF24322A);
@@ -46,12 +45,8 @@ class _HuixiangAppState extends State<HuixiangApp> {
         seedColor: const Color(0xFF5B4B8A),
         brightness: d ? Brightness.dark : Brightness.light,
       ).copyWith(
-        primary: purple,
-        error: red,
-        surface: card,
-        onSurface: ink,
-        onSurfaceVariant: ink2,
-        surfaceContainerHighest: hi,
+        primary: purple, error: red, surface: card, onSurface: ink,
+        onSurfaceVariant: ink2, surfaceContainerHighest: hi,
       ),
     );
   }
@@ -76,24 +71,133 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  int page = 0; // 导航槽位：0 今天 1 清单 2 中央＋ 3 笔记库 4 设置
-  int rev = 0; // 数据版本号：数据一变 +1，各页在 didUpdateWidget 里重新读库 → 立刻刷新
-  int curCatId = 0; // 清单页当前选中的分类，供中央 ＋ 默认归入该分类
+  int page = 0; // 槽位：0 今天 1 清单 2 中央＋ 3 笔记库 4 设置
+  int rev = 0;
+  int? explicitCatId; // 用户在清单页明确点选的分类；null = 全部或未点选
   bool _animating = false;
   final _pc = PageController();
+  Timer? _tick;
+  bool _alertOpen = false;
+  final Set<String> _seenRoundKeys = {};
+
+  @override
+  void initState() {
+    super.initState();
+    onForegroundResponse = _onNotifResponse;
+    // 前台定时器：仅在使用手机/停留在 App 内时运行 → 到点直接弹全屏强提醒
+    _tick = Timer.periodic(const Duration(seconds: 5), (_) => _checkDueRounds());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkColdStartLaunch());
+  }
+
+  @override
+  void dispose() {
+    if (onForegroundResponse == _onNotifResponse) onForegroundResponse = null;
+    _tick?.cancel();
+    stopForegroundAlert();
+    _pc.dispose();
+    super.dispose();
+  }
 
   void reload() {
     rescheduleAll().catchError((_) {});
     if (mounted) setState(() => rev++);
   }
 
+  Future<void> _checkColdStartLaunch() async {
+    try {
+      final d = await plugin.getNotificationAppLaunchDetails();
+      if (d != null && d.didNotificationLaunchApp && d.notificationResponse != null) {
+        final r = d.notificationResponse!;
+        _onNotifResponse(r.actionId ?? '', r.payload, r.id ?? 0);
+      }
+    } catch (_) {}
+  }
+
+  Future<Task?> _findTask(int id) async {
+    try {
+      final all = await DB.tasks();
+      for (final t in all) { if (t.id == id) return t; }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _onNotifResponse(String actionId, String? payload, int notifId) async {
+    if (actionId == 'stop') { await stopForegroundAlert(); return; }
+    final tid = parseTaskIdFromPayload(payload);
+    if (tid == null || tid <= 0) return;
+    final t = await _findTask(tid);
+    if (t == null) return;
+    if (actionId == 'done') {
+      if (!t.done) await DB.toggleDone(t);
+      await cancelTaskNotifications(tid);
+      reload();
+      return;
+    }
+    if (actionId == 'snooze10') {
+      await cancelTaskNotifications(tid);
+      await snoozeTask10Min(t);
+      reload();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已延后 10 分钟再提醒')));
+      return;
+    }
+    // 点击通知正文 / 全屏 intent 拉起：打开全屏强提醒页（用户主动点击，不受开关限制）
+    await _openAlert(t, force: true);
+  }
+
+  Future<void> _checkDueRounds() async {
+    if (_alertOpen || !mounted) return;
+    if (!await strongAlertEnabled()) return;
+    List<Task> tasks;
+    try { tasks = await DB.tasks(); } catch (_) { return; }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final t in tasks) {
+      if (t.id == null || t.done || t.deletedAtMs != null || t.dueMs == null) continue;
+      final spec = await resolveVibSpec(t);
+      final triggers = <int>[t.dueMs!];
+      if (spec.gapMin > 0 && spec.repeatMax > 0) {
+        final n = spec.repeatMax.clamp(0, 5);
+        for (var k = 1; k <= n; k++) {
+          triggers.add(t.dueMs! + k * spec.gapMin * 60000);
+        }
+      }
+      for (final tr in triggers) {
+        final key = '${t.id}_$tr';
+        if (tr <= now && now - tr < 45000 && !_seenRoundKeys.contains(key)) {
+          _seenRoundKeys.add(key);
+          await _openAlert(t, force: false, alreadyMarked: true);
+          return;
+        }
+      }
+    }
+  }
+
+  Future<void> _openAlert(Task t, {required bool force, bool alreadyMarked = false}) async {
+    if (_alertOpen || !mounted) return;
+    if (!force) {
+      if (!await strongAlertEnabled()) return;
+    }
+    _alertOpen = true;
+    try {
+      await Navigator.of(context).push(MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => StrongAlertPage(task: t, onHandled: reload),
+      ));
+    } finally {
+      _alertOpen = false;
+    }
+  }
+
   Future<void> _goto(int slot) async {
     if (slot == 2) {
-      openQuickAdd(context, reload, initialCatId: curCatId > 0 ? curCatId : null);
+      // 铁规矩：只有「清单」页明确点选了具体分类才默认带入；「今天」页录入一律未分类(0)
+      final initCat = (page == 1 && explicitCatId != null && explicitCatId! > 0)
+          ? explicitCatId : null;
+      openQuickAdd(context, reload, initialCatId: initCat);
       return;
     }
     if (page == slot) return;
-    final p = slot <= 1 ? slot : slot - 1; // 槽位 → 页序号(0..3)
+    final p = slot <= 1 ? slot : slot - 1;
     setState(() => page = slot);
     if (!_pc.hasClients) return;
     _animating = true;
@@ -101,9 +205,6 @@ class _HomeState extends State<Home> {
         duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
     _animating = false;
   }
-
-  @override
-  void dispose() { _pc.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -116,7 +217,8 @@ class _HomeState extends State<Home> {
         },
         children: [
           TodayPage(onChanged: reload, rev: rev),
-          ListsPage(onChanged: reload, rev: rev, onSelCat: (id) => curCatId = id),
+          ListsPage(onChanged: reload, rev: rev,
+              onSelCat: (id) { explicitCatId = (id != null && id > 0) ? id : null; }),
           NotesPage(onChanged: reload, rev: rev),
           SettingsPage(onChanged: reload, rev: rev, onTheme: widget.onThemeChanged),
         ],
@@ -125,7 +227,7 @@ class _HomeState extends State<Home> {
     );
   }
 
-  // 底部导航：五个槽位同一行等分，加号完全内嵌在栏内，和其他图标同一水平线，绝不凸出
+  // 底部导航：保持当前已确认的齐平内嵌样式不动
   Widget _bottomBar(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final inset = MediaQuery.of(context).padding.bottom;

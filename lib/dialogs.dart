@@ -33,6 +33,7 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   List<Cat> cats = [];
   int selCat = 0;
   int alertMode = 0; // 0 跟随分类 1 仅振动 2 响铃+振动
+  int leadMin = 0; // 提前提醒分钟数，0 不提前
 
   @override
   void initState() {
@@ -42,10 +43,8 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
   }
   Future<void> _loadCats() async {
     cats = await DB.cats();
-    if (!mounted) return;
-    setState(() {
-      if (cats.isNotEmpty && selCat == 0) selCat = cats.first.id!;
-    });
+    // 不自动改派到第一个分类！只有外部明确传入 initialCatId 才用该分类，否则保持 0（未分类）
+    if (mounted) setState(() {});
   }
 
   void _refreshParse() => setState(() => parsed = parseQuick(ctrl.text));
@@ -95,7 +94,7 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
           final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
           await DB.addTask(Task(title: p.title, catId: newCat,
               priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
-              repeat: p.repeat, alertMode: alertMode));
+              repeat: p.repeat, alertMode: alertMode, leadMin: leadMin));
         }
       } else {
         final p = parseQuick(ctrl.text);
@@ -108,7 +107,7 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
         await DB.addTask(Task(
           title: p.title, catId: newCat, priority: p.priority,
           dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
-          alertMode: alertMode,
+          alertMode: alertMode, leadMin: leadMin,
         ));
       }
       widget.onChanged(); // 先通知首页刷新（此刻已写库）
@@ -153,6 +152,12 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
               Text('分类：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
               const SizedBox(width: 6),
               Expanded(child: Wrap(spacing: 6, runSpacing: 4, children: [
+                ChoiceChip(
+                  label: const Text('未分类', style: TextStyle(fontSize: 11)),
+                  selected: selCat == 0,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => selCat = 0),
+                ),
                 for (final c in cats)
                   ChoiceChip(
                     label: Text(c.name, style: const TextStyle(fontSize: 11)),
@@ -163,7 +168,6 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
               ])),
             ]),
             const SizedBox(height: 8),
-            // 提醒方式选择
             Row(children: [
               Text('提醒：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
               const SizedBox(width: 6),
@@ -174,6 +178,20 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
                     selected: alertMode == e.$1,
                     visualDensity: VisualDensity.compact,
                     onSelected: (_) => setState(() => alertMode = e.$1),
+                  ),
+              ])),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Text('提前：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+              const SizedBox(width: 6),
+              Expanded(child: Wrap(spacing: 6, runSpacing: 4, children: [
+                for (final e in const [(0, '不提前'), (5, '提前5分'), (15, '提前15分'), (60, '提前1小时')])
+                  ChoiceChip(
+                    label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                    selected: leadMin == e.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => leadMin = e.$1),
                   ),
               ])),
             ]),
@@ -395,6 +413,58 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
                   });
                 }
               }, child: const Text('选音乐')),
+            ]),
+            // 震动节奏与持续（任务级覆盖）
+            const Divider(height: 18),
+            Text('震动节奏与持续（默认跟随全局设置）', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final e in const [(0, '跟随全局'), (1, '轻点一下'), (2, '标准强提醒'), (3, '急促连震'), (4, '持久强震'), (5, '自定义')])
+                ChoiceChip(
+                  label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                  selected: t.vibProfile == e.$1,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => t.vibProfile = e.$1),
+                ),
+            ]),
+            if (t.vibProfile == 5) ...[
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                DropdownButton<int>(
+                  value: t.vibOnMs > 0 ? t.vibOnMs : 1000,
+                  items: const [300, 500, 1000, 1500, 2000]
+                      .map((v) => DropdownMenuItem(value: v, child: Text('震${(v/1000).toStringAsFixed(v%1000==0?0:1)}秒', style: const TextStyle(fontSize: 11)))).toList(),
+                  onChanged: (v) => setState(() => t.vibOnMs = v ?? 1000),
+                ),
+                DropdownButton<int>(
+                  value: t.vibOffMs >= 0 ? t.vibOffMs : 500,
+                  items: const [200, 500, 1000]
+                      .map((v) => DropdownMenuItem(value: v, child: Text('停${(v/1000).toStringAsFixed(v%1000==0?0:1)}秒', style: const TextStyle(fontSize: 11)))).toList(),
+                  onChanged: (v) => setState(() => t.vibOffMs = v ?? 500),
+                ),
+                DropdownButton<int>(
+                  value: t.vibDurSec >= 0 ? t.vibDurSec : 60,
+                  items: const [(0, '只震一下'), (15, '持续15秒'), (30, '持续30秒'), (60, '持续1分'), (180, '持续3分')]
+                      .map((x) => DropdownMenuItem(value: x.$1, child: Text(x.$2, style: const TextStyle(fontSize: 11)))).toList(),
+                  onChanged: (v) => setState(() => t.vibDurSec = v ?? 60),
+                ),
+                OutlinedButton(onPressed: () => previewVibrate(
+                    t.vibOnMs > 0 ? t.vibOnMs : 1000,
+                    t.vibOffMs >= 0 ? t.vibOffMs : 500, 3),
+                    child: const Text('试震3秒', style: TextStyle(fontSize: 11))),
+              ]),
+            ],
+            // 提前提醒（任务级）
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text('提前提醒：', style: TextStyle(fontSize: 12, color: Util.ink2(context))),
+              for (final e in const [(0, '不提前'), (5, '提前5分'), (15, '提前15分'), (60, '提前1小时')])
+                ChoiceChip(
+                  label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                  selected: t.leadMin == e.$1,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => t.leadMin = e.$1),
+                ),
             ]),
             // 子任务
             Text('子任务', style: TextStyle(fontSize: 12, color: Util.ink2(context))),

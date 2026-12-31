@@ -1,4 +1,5 @@
-// notif.dart —— 安卓准点系统通知 + 分类/任务自定义提醒音 + 振动
+// notif.dart —— 准点系统通知 + 间隔/持续震动 + 未处理补提醒 + 提前提醒 + 通知按钮 + 前台强提醒循环
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest_all.dart' as tzdata;
@@ -7,29 +8,149 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'data.dart';
 import 'echo.dart';
-import 'ai.dart';
 
 final plugin = FlutterLocalNotificationsPlugin();
 
 AndroidFlutterLocalNotificationsPlugin? get _androidImpl =>
     plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
-// 渠道版本号：每次提醒参数大改 +1，强制安卓重建渠道，避免「改了振动设置但系统忽略」
-const _channelVer = 'v4';
+// 前台强提醒循环震动/音乐（走原生 MainActivity MethodChannel，不受通知渠道锁死限制）
+const _alertChannel = MethodChannel('hx/alert');
+
+Future<void> startForegroundAlert({
+  required int onMs, required int offMs, String? soundPath, bool sound = true,
+}) async {
+  try {
+    await _alertChannel.invokeMethod('startAlert', {
+      'onMs': onMs, 'offMs': offMs, 'soundPath': soundPath, 'loopSound': sound,
+    });
+  } catch (_) {}
+}
+
+Future<void> stopForegroundAlert() async {
+  try { await _alertChannel.invokeMethod('stopAlert'); } catch (_) {}
+}
+
+// 设置页「试震」：按设定节奏震指定秒数后自动停止
+Future<void> previewVibrate(int onMs, int offMs, int seconds) async {
+  await startForegroundAlert(onMs: onMs, offMs: offMs, soundPath: null, sound: false);
+  await Future.delayed(Duration(seconds: seconds));
+  await stopForegroundAlert();
+}
+
+// 通知点击/按钮回调（由 main.dart 注入前台处理逻辑）
+void Function(String actionId, String? payload, int notificationId)? onForegroundResponse;
+
+@pragma('vm:entry-point')
+Future<void> bgNotifResponse(NotificationResponse r) async {
+  // 后台点击「停止本次」：取消当前通知及后续补提醒（取消正在响的通知会立即停止其震动与铃声）
+  if (r.actionId == 'stop') {
+    try {
+      final p = FlutterLocalNotificationsPlugin();
+      await p.cancel(r.id ?? 0);
+      final tid = parseTaskIdFromPayload(r.payload);
+      if (tid != null && tid > 0) {
+        await p.cancel(tid);
+        for (var k = 1; k <= 5; k++) { await p.cancel(90000000 + tid * 10 + k); }
+      }
+    } catch (_) {}
+  }
+}
+
+int? parseTaskIdFromPayload(String? payload) {
+  if (payload == null || !payload.startsWith('task:')) return null;
+  return int.tryParse(payload.substring(5));
+}
+
+class VibSpec {
+  final String label;
+  final int onMs; // 每次震动时长（毫秒）
+  final int offMs; // 间隔停顿（毫秒）
+  final int durSec; // 一轮持续震多少秒（0 = 只震一小下）
+  final int gapMin; // 未处理每隔几分钟补提醒一次（0 = 不补）
+  final int repeatMax; // 最多补几次
+  const VibSpec(this.label, this.onMs, this.offMs, this.durSec, this.gapMin, this.repeatMax);
+}
+
+// 读取全局震动设置（默认滴答同款强提醒：震1秒停0.5秒、持续1分钟、每2分钟补提醒、最多补2次）
+Future<VibSpec> loadGlobalVibSpec() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    return VibSpec('全局默认',
+      p.getInt('vibOnMs') ?? 1000,
+      p.getInt('vibOffMs') ?? 500,
+      p.getInt('vibDurSec') ?? 60,
+      p.getInt('vibGapMin') ?? 2,
+      p.getInt('vibMaxExtra') ?? 2,
+    );
+  } catch (_) {
+    return const VibSpec('全局默认', 1000, 500, 60, 2, 2);
+  }
+}
+
+Future<bool> strongAlertEnabled() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    return p.getBool('strongAlert') ?? true;
+  } catch (_) { return true; }
+}
+
+Future<VibSpec> resolveVibSpec(Task t) async {
+  switch (t.vibProfile) {
+    case 1: return const VibSpec('轻点一下', 300, 400, 0, 0, 0);
+    case 2: return const VibSpec('标准强提醒', 1000, 500, 60, 2, 2);
+    case 3: return const VibSpec('急促连震', 400, 200, 60, 2, 2);
+    case 4: return const VibSpec('持久强震', 1500, 300, 300, 1, 8);
+    case 5:
+      final g = await loadGlobalVibSpec();
+      return VibSpec('自定义节奏',
+        t.vibOnMs > 0 ? t.vibOnMs : g.onMs,
+        t.vibOffMs >= 0 ? t.vibOffMs : g.offMs,
+        t.vibDurSec >= 0 ? t.vibDurSec : g.durSec,
+        g.gapMin, g.repeatMax);
+    default:
+      return loadGlobalVibSpec();
+  }
+}
+
+// 生成通知渠道波形：[0, 震, 停, 震, 停 ...] 铺满设定持续秒数
+Int64List buildWaveform(int onMs, int offMs, int durSec) {
+  if (durSec <= 0) return Int64List.fromList([0, onMs.clamp(100, 3000)]);
+  final on = onMs.clamp(50, 10000);
+  final off = offMs.clamp(50, 10000);
+  final period = on + off;
+  var n = (durSec * 1000) ~/ period;
+  if (n < 1) n = 1;
+  if (n > 90) n = 90; // 上限保护，数组不超过 180 个元素
+  final list = <int>[0];
+  for (var i = 0; i < n; i++) { list.add(on); list.add(off); }
+  return Int64List.fromList(list);
+}
+
+String vibSpecSummary(VibSpec s) {
+  final onS = (s.onMs / 1000).toStringAsFixed(s.onMs % 1000 == 0 ? 0 : 1);
+  final offS = (s.offMs / 1000).toStringAsFixed(s.offMs % 1000 == 0 ? 0 : 1);
+  if (s.durSec <= 0) return '${s.label}：震 ${onS} 秒一下';
+  final gap = s.gapMin > 0 && s.repeatMax > 0 ? '，未处理每${s.gapMin}分钟补提醒（最多${s.repeatMax}次）' : '，不重复补提醒';
+  return '${s.label}：震${onS}秒停${offS}秒，持续${s.durSec}秒$gap';
+}
 
 Future<void> initNotif() async {
   try {
     tzdata.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Asia/Shanghai'));
-    await plugin.initialize(const InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher')));
+    await plugin.initialize(
+      const InitializationSettings(
+          android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+      onDidReceiveNotificationResponse: (r) =>
+          onForegroundResponse?.call(r.actionId ?? '', r.payload, r.id ?? 0),
+      onDidReceiveBackgroundNotificationResponse: bgNotifResponse,
+    );
     await _requestPermissions();
   } catch (_) {
-    // 通知初始化失败不阻断 App 启动
+    // 通知初始化失败绝不阻断 App 启动
   }
-  try {
-    await rescheduleAll();
-  } catch (_) {}
+  try { await rescheduleAll(); } catch (_) {}
 }
 
 Future<void> _requestPermissions() async {
@@ -45,7 +166,6 @@ Future<void> _requestPermissions() async {
   } catch (_) {}
 }
 
-// 权限自检（设置页用）
 Future<Map<String, bool>> notifyStatus() async {
   final impl = _androidImpl;
   bool enabled = false, exact = false;
@@ -68,19 +188,14 @@ Future<bool> requestAllNotifyPermissions() async {
   return s['enabled'] == true && s['exact'] == true;
 }
 
-// 计算某任务生效的（提醒音路径, 是否振动, 是否响铃）
 Future<(String?, bool, bool)> _effectiveAlert(Task t, Cat? cat) async {
   final prefs = await SharedPreferences.getInstance();
   final vibrateGlobal = prefs.getBool('vibrate') ?? true;
+  if (t.alertMode == 1) return (null, true, false); // 仅振动
+  if (t.alertMode == 3) return (null, false, false); // 静音
 
-  // 任务级优先：1 仅振动 2 响铃+振动 3 静音
-  if (t.alertMode == 1) return (null, true, false);
-  if (t.alertMode == 3) return (null, false, false);
-
-  // 否则看自定义提醒音 / 分类
   String? soundPath = (t.taskSound != null && t.taskSound!.isNotEmpty) ? t.taskSound : null;
   bool vibrate = vibrateGlobal;
-  bool playSound = t.alertMode == 2 ? true : true; // 默认都响铃（除非下面选了仅振动）
   if (cat != null) {
     if (cat.vibrate == 1) vibrate = true;
     if (cat.vibrate == 2) vibrate = false;
@@ -89,35 +204,38 @@ Future<(String?, bool, bool)> _effectiveAlert(Task t, Cat? cat) async {
     }
   }
   if (t.alertMode == 2) vibrate = true;
-  // 任务自定义声音文件不存在就退回默认铃声
   if (soundPath != null && !File(soundPath).existsSync()) soundPath = null;
-  if (!playSound) soundPath = null;
   return (soundPath, vibrate, true);
 }
 
-// 每个分类一个通知渠道（带版本后缀），挂各自的提醒音与振动
-Future<AndroidNotificationDetails> _detailsFor(Cat? cat, Task t) async {
-  final (soundPath, vibrate, playSound) = await _effectiveAlert(t, cat);
+// 参数编码进渠道 ID：改震动/声音参数会自动换用新渠道，绕开「渠道建好后系统忽略新参数」的坑
+Future<AndroidNotificationDetails> _detailsFor(
+  Cat? cat, Task t, VibSpec spec, {
+  required bool playSound, required bool vibrate, String? soundPath,
+  bool fullScreen = true, bool gentle = false,
+}) async {
   AndroidNotificationSound? sound;
-  if (soundPath != null && soundPath.isNotEmpty) {
+  if (playSound && soundPath != null && soundPath.isNotEmpty) {
     sound = UriAndroidNotificationSound(Uri.file(soundPath).toString());
   }
-  final channel = cat == null ? 'default_${_channelVer}' : 'cat_${cat.id}_${_channelVer}';
-  final name = cat?.name ?? '通用提醒';
+  // 提前提醒用短波形，避免提前提醒也长震
+  final effSpec = gentle ? const VibSpec('提前轻提醒', 300, 200, 0, 0, 0) : spec;
+  final wave = buildWaveform(effSpec.onMs, effSpec.offMs, effSpec.durSec);
+  final chId = 'c6_${cat?.id ?? 0}_${playSound ? 1 : 0}_${vibrate ? 1 : 0}_'
+      '${sound.hashCode}_${effSpec.onMs}_${effSpec.offMs}_${effSpec.durSec}';
+  final baseName = cat?.name ?? '通用提醒';
+  final chName = !playSound ? '$baseName（仅振动）' : baseName;
   final impl = _androidImpl;
-  // 仅振动渠道单独区分，避免系统复用旧渠道的声音设置
-  final chId = playSound ? channel : '${channel}_vibonly';
-  final chName = playSound ? name : '$name（仅振动）';
   if (impl != null) {
     try {
       await impl.createNotificationChannel(AndroidNotificationChannel(
         chId, chName,
-        description: '回响 · $chName 提醒',
+        description: '回响提醒（含自定义震动节奏）',
         importance: Importance.max,
         playSound: playSound,
         sound: playSound ? sound : null,
         enableVibration: vibrate,
-        vibrationPattern: vibrate ? Int64List.fromList([0, 500, 200, 500]) : null,
+        vibrationPattern: vibrate ? wave : null,
       ));
     } catch (_) {}
   }
@@ -128,23 +246,37 @@ Future<AndroidNotificationDetails> _detailsFor(Cat? cat, Task t) async {
     playSound: playSound,
     sound: playSound ? sound : null,
     enableVibration: vibrate,
-    vibrationPattern: vibrate ? Int64List.fromList([0, 500, 200, 500]) : null,
-    category: AndroidNotificationCategory.reminder,
-    styleInformation: BigTextStyleInformation(''),
+    vibrationPattern: vibrate ? wave : null,
+    category: AndroidNotificationCategory.alarm,
+    // 锁屏界面完全不显示这条通知的任何内容（解锁后下拉通知栏可见）
+    visibility: NotificationVisibility.secret,
+    fullScreenIntent: fullScreen,
+    timeoutAfter: effSpec.durSec > 0 ? effSpec.durSec * 1000 + 2000 : 8000,
+    actions: [
+      const AndroidNotificationAction('stop', '停止本次',
+          showsUserInterface: false, cancelNotification: true),
+      const AndroidNotificationAction('snooze10', '稍后10分钟',
+          showsUserInterface: true, cancelNotification: true),
+      const AndroidNotificationAction('done', '完成',
+          showsUserInterface: true, cancelNotification: true),
+    ],
   );
 }
 
-// 调度某任务的下一次提醒；返回实际使用的模式（用于提示诊断）
-Future<String> scheduleTask(Task t, {String? body}) async {
-  if (t.due == null || t.done || t.deletedAtMs != null) return '跳过(无时间/已完成)';
-  if (!t.due!.isAfter(DateTime.now())) return '跳过(时间已过)';
+Future<String> _scheduleOne({
+  required int id, required DateTime when, required String title, required String body,
+  required Task t, required String payload, bool fullScreen = true, bool gentle = false,
+}) async {
+  if (!when.isAfter(DateTime.now())) return '跳过(时间已过)';
   final cats = await DB.cats();
   Cat? cat;
   for (final c in cats) { if (c.id == t.catId) cat = c; }
-  final details = await _detailsFor(cat, t);
-  final target = tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, t.dueMs!);
-
-  // 精确闹钟权限：有就用 exact；没有或失败就降级 inexact（至少保证能提醒）
+  final (soundPath, vibrate, playSound) = await _effectiveAlert(t, cat);
+  final spec = await resolveVibSpec(t);
+  final details = await _detailsFor(cat, t, spec,
+      playSound: playSound, vibrate: vibrate, soundPath: soundPath,
+      fullScreen: fullScreen, gentle: gentle);
+  final target = tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, when.millisecondsSinceEpoch);
   final impl = _androidImpl;
   bool canExact = false;
   if (impl != null) {
@@ -153,37 +285,78 @@ Future<String> scheduleTask(Task t, {String? body}) async {
   if (canExact) {
     try {
       await plugin.zonedSchedule(
-        t.id ?? 0, '该做啦 · ${t.title}', body ?? t.title,
-        target,
-        NotificationDetails(android: details),
+        id, title, body, target, NotificationDetails(android: details),
         androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
+        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+        payload: payload,
       );
       return '已排程(精确)';
-    } catch (e) {
-      await saveSchedLog('任务「${t.title}」精确排程报错：$e（改走非精确）');
-    }
+    } catch (_) {}
   }
-  try {
-    await plugin.zonedSchedule(
-      t.id ?? 0, '该做啦 · ${t.title}', body ?? t.title,
-      target,
-      NotificationDetails(android: details),
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
-    );
-    return canExact ? '已排程(降级)' : '已排程(非精确·权限缺)';
-  } catch (e) {
-    await saveSchedLog('任务「${t.title}」排程失败：$e');
-    return '排程失败：$e';
-  }
+  await plugin.zonedSchedule(
+    id, title, body, target, NotificationDetails(android: details),
+    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+    payload: payload,
+  );
+  return canExact ? '已排程(降级)' : '已排程(非精确)';
 }
 
-Future<void> cancelTask(int id) async => plugin.cancel(id);
+// 调度某任务：主提醒 + 提前提醒（可选）+ 未处理补提醒（按设定间隔/次数）
+Future<String> scheduleTask(Task t, {String? body}) async {
+  if (t.due == null || t.done || t.deletedAtMs != null) return '跳过(无时间/已完成)';
+  if (!t.due!.isAfter(DateTime.now())) return '跳过(时间已过)';
+  final spec = await resolveVibSpec(t);
+  final mainRes = await _scheduleOne(
+    id: t.id ?? 0, when: t.due!, title: '该做啦 · ${t.title}',
+    body: body ?? t.title, t: t, payload: 'task:${t.id ?? 0}',
+  );
+  // 提前提醒（不弹全屏，轻震）
+  if (t.leadMin > 0) {
+    final leadTime = t.due!.subtract(Duration(minutes: t.leadMin));
+    await _scheduleOne(
+      id: 50000000 + (t.id ?? 0), when: leadTime,
+      title: '提前提醒 · ${t.title}', body: '距离「${t.title}」还有 ${t.leadMin} 分钟',
+      t: t, payload: 'task:${t.id ?? 0}', fullScreen: false, gentle: true,
+    );
+  }
+  // 未处理补提醒：每隔 gapMin 分钟再提醒一轮，最多 repeatMax 次
+  if (spec.gapMin > 0 && spec.repeatMax > 0) {
+    final n = spec.repeatMax.clamp(0, 5);
+    for (var k = 1; k <= n; k++) {
+      final at = t.due!.add(Duration(minutes: spec.gapMin * k));
+      await _scheduleOne(
+        id: 90000000 + (t.id ?? 0) * 10 + k, when: at,
+        title: '还没处理 · ${t.title}', body: '第 $k 次补提醒｜${body ?? t.title}',
+        t: t, payload: 'task:${t.id ?? 0}',
+      );
+    }
+  }
+  return mainRes;
+}
 
-// 应用启动 / 数据变化后：重排全部未完成任务的提醒
+Future<void> cancelTaskNotifications(int taskId) async {
+  try {
+    await stopForegroundAlert();
+    await plugin.cancel(taskId);
+    await plugin.cancel(50000000 + taskId);
+    await plugin.cancel(70000000 + taskId);
+    for (var k = 1; k <= 5; k++) { await plugin.cancel(90000000 + taskId * 10 + k); }
+  } catch (_) {}
+}
+
+Future<void> snoozeTask10Min(Task t) async {
+  try {
+    final when = DateTime.now().add(const Duration(minutes: 10));
+    await _scheduleOne(
+      id: 70000000 + (t.id ?? 0), when: when,
+      title: '稍后提醒 · ${t.title}', body: t.title,
+      t: t, payload: 'task:${t.id ?? 0}',
+    );
+  } catch (_) {}
+}
+
+// 应用启动 / 数据变化后：重排全部未完成任务的提醒（含补提醒与提前提醒）
 Future<void> rescheduleAll() async {
   try { await plugin.cancelAll(); } catch (_) {}
   List<Task> tasks;
@@ -191,36 +364,26 @@ Future<void> rescheduleAll() async {
   try {
     tasks = await DB.tasks();
     cats = await DB.cats();
-  } catch (_) {
-    return; // 数据库还没就绪（首次冷启动），先不排
-  }
+  } catch (_) { return; }
   int scheduled = 0;
   String lastResult = '';
   for (final t in tasks) {
-    if (t.due == null || t.done) continue;
+    if (t.due == null || t.done || t.deletedAtMs != null) continue;
     if (t.due!.isBefore(DateTime.now())) continue;
     Cat? cat;
-    for (final c in cats) {
-      if (c.id == t.catId) cat = c;
-    }
+    for (final c in cats) { if (c.id == t.catId) cat = c; }
     String body;
-    try {
-      body = await echoBody(t, cat);
-    } catch (_) {
-      body = t.title; // 回响取话失败就退回纯标题，绝不让它中断提醒调度
-    }
+    try { body = await echoBody(t, cat); } catch (_) { body = t.title; }
     try {
       lastResult = await scheduleTask(t, body: body);
       if (lastResult.startsWith('已排程')) scheduled++;
     } catch (e) {
       lastResult = '异常：$e';
-      await saveSchedLog('任务「${t.title}」调度异常：$e');
     }
   }
-  await saveSchedLog('本次共排上 $scheduled 条未来提醒（末条结果：$lastResult）');
+  await saveSchedLog('本次共排上 $scheduled 个主提醒（含各自补提醒/提前提醒，末条：$lastResult）');
 }
 
-// 把排程结果/报错写进本地，设置页直接显示出来（不再静默失败）
 Future<void> saveSchedLog(String s) async {
   try {
     final p = await SharedPreferences.getInstance();
@@ -232,22 +395,22 @@ Future<void> saveSchedLog(String s) async {
 Future<String> lastSchedLog() async {
   try {
     final p = await SharedPreferences.getInstance();
-    return p.getString('lastSchedLog') ?? '还没有排程记录（点下面的测试按钮生成一条）';
-  } catch (e) {
-    return '读取记录失败：$e';
-  }
+    return p.getString('lastSchedLog') ?? '还没有排程记录';
+  } catch (e) { return '读取记录失败：$e'; }
 }
 
-// 立刻发一条通知（不经闹钟），用于判断通知权限与渠道振动是否正常
+// 自检①：立刻发一条振动通知（短震 3 秒波形，验证马达/权限）
 Future<String> showTestNow({bool vibrateOnly = true}) async {
   try {
-    final details = await _buildDetails(vibrateOnly: vibrateOnly, channelId: 'test_now_v1', channelName: '测试通知');
+    const spec = VibSpec('自检短震', 600, 300, 4, 0, 0);
+    final details = await _detailsFor(null, Task(id: -1, title: '测试', catId: 0), spec,
+        playSound: !vibrateOnly, vibrate: true, soundPath: null, fullScreen: false);
     await plugin.show(
-      999010, '回响 · 立即测试通知',
-      vibrateOnly ? '看到这条并震动 = 通知权限和振动都正常' : '看到这条并响铃 = 声音和振动都正常',
+      999010, '回响 · 立即测试通知', '看到这条并震动 = 通知权限和振动都正常',
       NotificationDetails(android: details),
+      payload: 'test',
     );
-    final s = vibrateOnly ? '已立即发送一条【仅振动】测试通知' : '已立即发送一条【响铃+振动】测试通知';
+    const s = '已立即发送一条测试通知';
     await saveSchedLog(s);
     return s;
   } catch (e) {
@@ -256,72 +419,21 @@ Future<String> showTestNow({bool vibrateOnly = true}) async {
   }
 }
 
-Future<AndroidNotificationDetails> _buildDetails({required bool vibrateOnly, required String channelId, required String channelName}) async {
-  final prefs = await SharedPreferences.getInstance();
-  final vibGlobal = prefs.getBool('vibrate') ?? true;
-  final vibrate = vibrateOnly ? true : vibGlobal;
-  final pattern = Int64List.fromList([0, 600, 200, 600, 200, 600]);
-  try {
-    await _androidImpl?.createNotificationChannel(AndroidNotificationChannel(
-      channelId, channelName,
-      description: '回响自检测试渠道',
-      importance: Importance.max,
-      playSound: !vibrateOnly,
-      enableVibration: vibrate,
-      vibrationPattern: pattern,
-    ));
-  } catch (_) {}
-  return AndroidNotificationDetails(
-    channelId, channelName,
-    importance: Importance.max,
-    priority: Priority.max,
-    playSound: !vibrateOnly,
-    enableVibration: vibrate,
-    vibrationPattern: pattern,
-    category: AndroidNotificationCategory.reminder,
-    styleInformation: const BigTextStyleInformation(''),
-  );
-}
-
-// 定时测试：优先用精确闹钟（准点），失败则降级并记录原因
+// 自检②：N 秒后精确闹钟测试（用当前全局震动节奏与持续时长）
 Future<String> testNotifyAfter(int seconds, {bool vibrateOnly = true}) async {
-  final d = DateTime.now().add(Duration(seconds: seconds));
-  final details = await _buildDetails(
-      vibrateOnly: vibrateOnly,
-      channelId: vibrateOnly ? 'test_timer_vib' : 'test_timer_sound',
-      channelName: vibrateOnly ? '定时振动测试' : '定时铃声测试');
-  final target = tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, d.millisecondsSinceEpoch);
-  final impl = _androidImpl;
-  bool canExact = false;
-  try { canExact = await impl?.canScheduleExactNotifications() ?? false; } catch (_) {}
   try {
-    if (canExact) {
-      await plugin.zonedSchedule(
-        999011, '回响 · 定时测试提醒', vibrateOnly ? '定时测试：这条到了并震动 = 准点提醒已打通' : '定时测试：这条到了并响铃 = 准点提醒已打通',
-        target, NotificationDetails(android: details),
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
-      );
-      final s = '已排程【精确】${seconds}秒后的测试，请退回桌面等待';
-      await saveSchedLog(s);
-      return s;
-    }
-  } catch (e) {
-    await saveSchedLog('精确排程报错，尝试降级：$e');
-  }
-  try {
-    await plugin.zonedSchedule(
-      999011, '回响 · 定时测试提醒', '定时测试（非精确模式）',
-      target, NotificationDetails(android: details),
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+    final d = DateTime.now().add(Duration(seconds: seconds));
+    final fake = Task(id: 999011, title: '测试提醒', catId: 0,
+        alertMode: vibrateOnly ? 1 : 2, dueMs: d.millisecondsSinceEpoch);
+    final r = await _scheduleOne(
+      id: 999011, when: d, title: '回响 · 定时测试提醒',
+      body: '如果你感到持续间隔震动，说明新提醒已生效',
+      t: fake, payload: 'test', fullScreen: false,
     );
-    final s = canExact ? '精确排程失败，已降级为非精确（可能延迟几分钟）' : '精确闹钟权限未授予，已降级为非精确（会延迟几分钟才响！请点「授权精确闹钟」）';
-    await saveSchedLog(s);
-    return s;
+    await saveSchedLog(r);
+    return '$r（${seconds}秒后触发，请退回桌面等）';
   } catch (e) {
-    final s = '排程失败：$e';
-    await saveSchedLog(s);
-    return s;
+    await saveSchedLog('测试排程失败：$e');
+    return '测试排程失败：$e';
   }
 }

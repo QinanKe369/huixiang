@@ -62,7 +62,7 @@ class _TodayPageState extends State<TodayPage> {
     final doneToday = all.where((t) => t.done &&
         t.doneAtMs != null &&
         DateTime.fromMillisecondsSinceEpoch(t.doneAtMs!).day == now.day).toList();
-    String catName(int id) { for (final c in cats) { if (c.id == id) return c.name; } return '收件箱'; }
+    String catName(int id) { for (final c in cats) { if (c.id == id) return c.name; } return '未分类'; }
     Cat? _catOf(int id) { for (final c in cats) { if (c.id == id) return c; } return null; }
     return Scaffold(
       body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 130), children: [
@@ -137,7 +137,7 @@ class _TodayPageState extends State<TodayPage> {
 class ListsPage extends StatefulWidget {
   final VoidCallback onChanged;
   final int rev;
-  final ValueChanged<int>? onSelCat;
+  final ValueChanged<int?>? onSelCat;
   const ListsPage({super.key, required this.onChanged, this.rev = 0, this.onSelCat});
   @override
   State<ListsPage> createState() => _ListsPageState();
@@ -179,6 +179,7 @@ class _ListsPageState extends State<ListsPage> {
     }
   }
   Cat? _catOf(int id) { for (final c in cats) { if (c.id == id) return c; } return null; }
+  String catLabel(int id) { if (id == 0) return '未分类'; for (final c in cats) { if (c.id == id) return c.name; } return '未分类'; }
   Future<void> _addCat() async {
     final name = await Util.askText(context, '新分类名称');
     if (name == null || name.trim().isEmpty) return;
@@ -218,6 +219,12 @@ class _ListsPageState extends State<ListsPage> {
     return Scaffold(
       body: SafeArea(child: Column(children: [
         SizedBox(height: 44, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), children: [
+          Padding(padding: const EdgeInsets.only(right: 6), child: ChoiceChip(
+            label: const Text('全部'), selected: selCat == -1,
+            onSelected: (_) { setState(() => selCat = -1); widget.onSelCat?.call(null); })),
+          Padding(padding: const EdgeInsets.only(right: 6), child: ChoiceChip(
+            label: const Text('未分类'), selected: selCat == 0,
+            onSelected: (_) { setState(() => selCat = 0); widget.onSelCat?.call(0); })),
           for (final c in cats)
             Padding(padding: const EdgeInsets.only(right: 6), child: GestureDetector(
               onLongPress: () => _editCat(c),
@@ -268,7 +275,7 @@ class _ListsPageState extends State<ListsPage> {
                     color: t.done ? Util.ink2(context) : Util.ink(context),
                     decoration: t.done ? TextDecoration.lineThrough : null)),
                 subtitle: Row(children: [
-                  Text(t.due == null ? '无时间' : Util.fmtDue(t.due),
+                  Text('${t.catId == 0 ? '未分类' : catLabel(t.catId)} · ${t.due == null ? '无时间' : Util.fmtDue(t.due)}',
                       style: const TextStyle(fontSize: 12)),
                   const SizedBox(width: 6),
                   CatAlertBadge(cat: _catOf(t.catId), context: context),
@@ -444,6 +451,9 @@ class _SettingsPageState extends State<SettingsPage> {
   bool vibrate = true;
   bool darkMode = false;
   String schedLog = '加载中…';
+  int vibOnMs = 1000, vibOffMs = 500, vibDurSec = 60, vibGapMin = 2, vibMaxExtra = 2;
+  bool strongAlert = true;
+  bool previewing = false;
   final aiBase = TextEditingController();
   final aiKey = TextEditingController();
   final aiModel = TextEditingController();
@@ -474,6 +484,12 @@ class _SettingsPageState extends State<SettingsPage> {
     final p = await SharedPreferences.getInstance();
     vibrate = p.getBool('vibrate') ?? true;
     darkMode = p.getBool('dark') ?? false;
+    vibOnMs = p.getInt('vibOnMs') ?? 1000;
+    vibOffMs = p.getInt('vibOffMs') ?? 500;
+    vibDurSec = p.getInt('vibDurSec') ?? 60;
+    vibGapMin = p.getInt('vibGapMin') ?? 2;
+    vibMaxExtra = p.getInt('vibMaxExtra') ?? 2;
+    strongAlert = p.getBool('strongAlert') ?? true;
     aiBase.text = ai.baseUrl; aiKey.text = ai.apiKey; aiModel.text = ai.model;
     schedLog = await lastSchedLog();
     if (mounted) setState(() {});
@@ -506,6 +522,86 @@ class _SettingsPageState extends State<SettingsPage> {
           final p = await SharedPreferences.getInstance(); await p.setBool('vibrate', v);
           setState(() => vibrate = v); await rescheduleAll();
         }),
+        SwitchListTile(
+          title: const Text('解锁使用手机时弹全屏强提醒'),
+          subtitle: const Text('锁屏时不弹窗，也不在锁屏界面显示任务内容；只在你解锁用手机时弹强提醒页', style: TextStyle(fontSize: 11)),
+          value: strongAlert, onChanged: (v) async {
+            final p = await SharedPreferences.getInstance(); await p.setBool('strongAlert', v);
+            setState(() => strongAlert = v);
+          },
+        ),
+        Card(
+          margin: const EdgeInsets.symmetric(vertical: 6),
+          child: Padding(padding: const EdgeInsets.all(12), child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('震动节奏与持续（全局默认）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Util.ink(context))),
+              const SizedBox(height: 4),
+              Text(vibSpecSummary(VibSpec('当前设置', vibOnMs, vibOffMs, vibDurSec, vibGapMin, vibMaxExtra)),
+                  style: TextStyle(fontSize: 12, color: Util.purple(context), height: 1.5)),
+              const SizedBox(height: 8),
+              Text('每次震多久', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+              Wrap(spacing: 6, children: [
+                for (final v in const [300, 500, 1000, 1500, 2000])
+                  ChoiceChip(label: Text('${(v / 1000).toStringAsFixed(v % 1000 == 0 ? 0 : 1)}秒', style: const TextStyle(fontSize: 11)),
+                      selected: vibOnMs == v, visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => vibOnMs = v)),
+              ]),
+              const SizedBox(height: 4),
+              Text('停多久再震', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+              Wrap(spacing: 6, children: [
+                for (final v in const [200, 500, 1000])
+                  ChoiceChip(label: Text('停${(v / 1000).toStringAsFixed(v % 1000 == 0 ? 0 : 1)}秒', style: const TextStyle(fontSize: 11)),
+                      selected: vibOffMs == v, visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => vibOffMs = v)),
+              ]),
+              const SizedBox(height: 4),
+              Text('一次持续多久（未处理会自动停）', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+              Wrap(spacing: 6, children: [
+                for (final v in const [15, 30, 60, 180, 300])
+                  ChoiceChip(label: Text('${v < 60 ? '${v}秒' : '${v ~/ 60}分钟'}', style: const TextStyle(fontSize: 11)),
+                      selected: vibDurSec == v, visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => vibDurSec = v)),
+              ]),
+              const SizedBox(height: 4),
+              Text('没处理它，后续补提醒（每几分钟再来一轮）', style: TextStyle(fontSize: 11, color: Util.ink2(context))),
+              Wrap(spacing: 6, children: [
+                for (final x in const [(0, 0, '不补'), (1, 3, '隔1分补3次'), (2, 2, '隔2分补2次'), (5, 2, '隔5分补2次')])
+                  ChoiceChip(label: Text(x.$3, style: const TextStyle(fontSize: 11)),
+                      selected: vibGapMin == x.$1 && vibMaxExtra == x.$2, visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() { vibGapMin = x.$1; vibMaxExtra = x.$2; })),
+              ]),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(child: OutlinedButton.icon(
+                  icon: Icon(previewing ? Icons.stop : Icons.vibration, size: 18),
+                  label: Text(previewing ? '停止试震' : '试震 5 秒'),
+                  onPressed: previewing ? () async {
+                    await stopForegroundAlert();
+                    if (mounted) setState(() => previewing = false);
+                  } : () async {
+                    setState(() => previewing = true);
+                    await previewVibrate(vibOnMs, vibOffMs, 5);
+                    if (mounted) setState(() => previewing = false);
+                  },
+                )),
+                const SizedBox(width: 8),
+                Expanded(child: FilledButton(
+                  onPressed: () async {
+                    final p = await SharedPreferences.getInstance();
+                    await p.setInt('vibOnMs', vibOnMs);
+                    await p.setInt('vibOffMs', vibOffMs);
+                    await p.setInt('vibDurSec', vibDurSec);
+                    await p.setInt('vibGapMin', vibGapMin);
+                    await p.setInt('vibMaxExtra', vibMaxExtra);
+                    await rescheduleAll();
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('震动设置已保存，并应用到所有未来提醒')));
+                  },
+                  child: const Text('保存并应用'),
+                )),
+              ]),
+            ])),
+        ),
         ListTile(leading: const Icon(Icons.music_note),
             title: const Text('分类提醒音与振动'),
             subtitle: const Text('每个分类单独设提醒音（本地音频/系统音）与振动，长按清单页分类也可'),

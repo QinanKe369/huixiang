@@ -41,11 +41,17 @@ class Task {
   int color; // 任务颜色：0 无 1 紫 2 红 3 黄 4 绿 5 蓝
   int alertMode; // 提醒方式：0 跟随分类 1 仅振动 2 响铃+振动 3 静音不震动
   String? taskSound; // 任务自定义提醒音路径（优先于分类）
+  int vibProfile; // 震动节奏预设：0 跟随全局 1 轻点一下 2 标准强提醒 3 急促连震 4 持久强震 5 自定义
+  int vibOnMs; // 自定义：每次震多少毫秒（-1 = 跟随）
+  int vibOffMs; // 自定义：每次停多少毫秒（-1 = 跟随）
+  int vibDurSec; // 自定义：一次持续震多少秒（-1 = 跟随）
+  int leadMin; // 提前提醒（分钟）：0 = 不提前
   Task({
     this.id, required this.title, this.note = '', required this.catId,
     this.priority = 1, this.dueMs, this.repeat = 'none', this.done = false,
     this.doneAtMs, this.deletedAtMs, List<SubItem>? subs, this.color = 0,
-    this.alertMode = 0, this.taskSound,
+    this.alertMode = 0, this.taskSound, this.vibProfile = 0,
+    this.vibOnMs = -1, this.vibOffMs = -1, this.vibDurSec = -1, this.leadMin = 0,
   }) : subs = subs ?? [];
 
   Map<String, Object?> toMap() => {
@@ -53,6 +59,8 @@ class Task {
         'dueMs': dueMs, 'repeat': repeat, 'done': done ? 1 : 0, 'doneAtMs': doneAtMs,
         'deletedAtMs': deletedAtMs, 'subs': jsonEncode(subs.map((s) => s.toJson()).toList()),
         'color': color, 'alertMode': alertMode, 'taskSound': taskSound,
+        'vibProfile': vibProfile, 'vibOnMs': vibOnMs, 'vibOffMs': vibOffMs,
+        'vibDurSec': vibDurSec, 'leadMin': leadMin,
       };
   static Task fromMap(Map m) => Task(
         id: m['id'] as int?, title: m['title'] as String, note: m['note'] as String? ?? '',
@@ -65,6 +73,11 @@ class Task {
         color: m['color'] as int? ?? 0,
         alertMode: m['alertMode'] as int? ?? 0,
         taskSound: m['taskSound'] as String?,
+        vibProfile: m['vibProfile'] as int? ?? 0,
+        vibOnMs: m['vibOnMs'] as int? ?? -1,
+        vibOffMs: m['vibOffMs'] as int? ?? -1,
+        vibDurSec: m['vibDurSec'] as int? ?? -1,
+        leadMin: m['leadMin'] as int? ?? 0,
       );
   DateTime? get due => dueMs == null ? null : DateTime.fromMillisecondsSinceEpoch(dueMs!);
 }
@@ -85,14 +98,16 @@ class DB {
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(join(dir, 'huixiang.db'), version: 3,
+    _db = await openDatabase(join(dir, 'huixiang.db'), version: 4,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
       await d.execute('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'title TEXT, note TEXT, catId INTEGER, priority INTEGER, dueMs INTEGER,'
           'repeat TEXT, done INTEGER, doneAtMs INTEGER, deletedAtMs INTEGER, subs TEXT,'
-          'color INTEGER DEFAULT 0, alertMode INTEGER DEFAULT 0, taskSound TEXT)');
+          'color INTEGER DEFAULT 0, alertMode INTEGER DEFAULT 0, taskSound TEXT,'
+          'vibProfile INTEGER DEFAULT 0, vibOnMs INTEGER DEFAULT -1,'
+          'vibOffMs INTEGER DEFAULT -1, vibDurSec INTEGER DEFAULT -1, leadMin INTEGER DEFAULT 0)');
       await d.execute('CREATE TABLE docs(id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT)');
       await d.execute('CREATE TABLE groups(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ord INTEGER)');
       await d.execute('CREATE TABLE chunks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
@@ -115,6 +130,13 @@ class DB {
       if (oldV < 3) {
         await d.execute('ALTER TABLE tasks ADD COLUMN alertMode INTEGER DEFAULT 0');
         await d.execute('ALTER TABLE tasks ADD COLUMN taskSound TEXT');
+      }
+      if (oldV < 4) {
+        await d.execute('ALTER TABLE tasks ADD COLUMN vibProfile INTEGER DEFAULT 0');
+        await d.execute('ALTER TABLE tasks ADD COLUMN vibOnMs INTEGER DEFAULT -1');
+        await d.execute('ALTER TABLE tasks ADD COLUMN vibOffMs INTEGER DEFAULT -1');
+        await d.execute('ALTER TABLE tasks ADD COLUMN vibDurSec INTEGER DEFAULT -1');
+        await d.execute('ALTER TABLE tasks ADD COLUMN leadMin INTEGER DEFAULT 0');
       }
     });
     return _db!;
