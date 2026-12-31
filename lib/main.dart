@@ -26,10 +26,11 @@ class _HuixiangAppState extends State<HuixiangApp> {
     setState(() => dark = p.getBool('dark') ?? false);
   }
   ThemeData _theme(bool d) {
-    final bg = d ? const Color(0xFF1B241E) : const Color(0xFFEDF3EA);
-    final card = d ? const Color(0xFF242F28) : const Color(0xFFFBFDF9);
-    final ink = d ? const Color(0xFFDEE8DE) : const Color(0xFF24322A);
-    final purple = d ? const Color(0xFFA795D8) : const Color(0xFF5B4B8A);
+    // 夜间护眼原则：底色深而不黑、文字降对比（不近白）、色彩降饱和（参考主流阅读/清单类夜间模式）
+    final bg = d ? const Color(0xFF1C221E) : const Color(0xFFEDF3EA);
+    final card = d ? const Color(0xFF262D27) : const Color(0xFFFBFDF9);
+    final ink = d ? const Color(0xFFC4CFBE) : const Color(0xFF24322A);
+    final purple = d ? const Color(0xFF8E81B8) : const Color(0xFF5B4B8A);
     return ThemeData(
       useMaterial3: true,
       brightness: d ? Brightness.dark : Brightness.light,
@@ -39,11 +40,11 @@ class _HuixiangAppState extends State<HuixiangApp> {
         brightness: d ? Brightness.dark : Brightness.light,
       ).copyWith(
         primary: purple,
-        error: d ? const Color(0xFFD47C8D) : const Color(0xFFA63A50),
+        error: d ? const Color(0xFFB97A85) : const Color(0xFFA63A50),
         surface: card,
         onSurface: ink,
-        onSurfaceVariant: d ? const Color(0xFF93A496) : const Color(0xFF7C8B7F),
-        surfaceContainerHighest: d ? const Color(0xFF2C382F) : const Color(0xFFE6EDE2),
+        onSurfaceVariant: d ? const Color(0xFF8A968A) : const Color(0xFF7C8B7F),
+        surfaceContainerHighest: d ? const Color(0xFF2F372F) : const Color(0xFFE6EDE2),
       ),
     );
   }
@@ -93,22 +94,25 @@ class _HomeState extends State<Home> {
     }
     return Scaffold(
       body: body,
-      floatingActionButton: FloatingActionButton.large(
-        backgroundColor: Theme.of(context).colorScheme.primary,
-        foregroundColor: Colors.white,
-        shape: const CircleBorder(),
-        child: const Icon(Icons.add, size: 30),
-        onPressed: () => openQuickAdd(context, reload),
+      floatingActionButton: SizedBox(
+        width: 48, height: 48,
+        child: FloatingActionButton(
+          backgroundColor: Theme.of(context).colorScheme.primary,
+          foregroundColor: Colors.white,
+          shape: const CircleBorder(),
+          child: const Icon(Icons.add, size: 24),
+          onPressed: () => openQuickAdd(context, reload),
+        ),
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       bottomNavigationBar: BottomAppBar(
         color: Theme.of(context).colorScheme.surface,
         shape: const CircularNotchedRectangle(),
-        notchMargin: 6,
+        notchMargin: 4,
         child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
           _navItem(context, 0, Icons.today_outlined, '今天'),
           _navItem(context, 1, Icons.list_alt_outlined, '清单'),
-          const SizedBox(width: 44),
+          const SizedBox(width: 52),
           _navItem(context, 3, Icons.auto_stories_outlined, '笔记库'),
           _navItem(context, 4, Icons.settings_outlined, '设置'),
         ]),
