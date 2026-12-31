@@ -361,7 +361,7 @@ object FlashStore {
         o.put("targetId", targetId); o.put("subText", subText); o.put("tag", tag)
         o.put("color", color); o.put("catId", catId); o.put("dueMs", dueMs)
         out.put(o)
-        for (i in 0 until old.length() && i < 7) {
+        for (i in 0 until minOf(old.length(), 7)) {
             val item = old.optJSONObject(i) ?: continue
             out.put(item)
         }

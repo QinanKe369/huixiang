@@ -459,7 +459,7 @@ class FlashOverlayService : Service() {
             root.addView(inputRow, irp)
 
             val et = EditText(this)
-            et.hint = "想到什么直接写…"; et.hintTextColor = 0xFF9A92B0.toInt(); et.setTextColor(0xFF24322A.toInt())
+            et.hint = "想到什么直接写…"; et.setHintTextColor(0xFF9A92B0.toInt()); et.setTextColor(0xFF24322A.toInt())
             et.textSize = 14f; et.minLines = 1; et.maxLines = 2
             et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             et.imeOptions = EditorInfo.IME_ACTION_SEND
@@ -510,7 +510,7 @@ class FlashOverlayService : Service() {
             sv.isVerticalScrollBarEnabled = false
             val box = LinearLayout(this)
             box.orientation = LinearLayout.VERTICAL
-            sv.addView(box, ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            sv.addView(box, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             capsuleBox = box
 
