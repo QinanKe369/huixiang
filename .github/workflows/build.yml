@@ -4,6 +4,11 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      build_windows:
+        description: '是否同时打 Windows 包'
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -49,6 +54,8 @@ jobs:
           if inject:
               s = s.replace('<application', inject + '<application', 1)
           s = s.replace('android:label="huixiang"', 'android:label="回响"')
+          if 'usesCleartextTraffic' not in s:
+              s = s.replace('<application ', '<application android:usesCleartextTraffic="true" ', 1)
           # 关键修复：flutter_local_notifications 16+ 默认清单不声明定时闹钟接收器，必须由 App 自己声明，
           # 否则 AlarmManager 到点广播无人接收 → 排程显示成功但永远不弹通知/不震动。
           if 'ScheduledNotificationReceiver' not in s:
@@ -99,7 +106,7 @@ jobs:
               _pkg = 'com.huixiang.huixiang'
               if _m:
                   pass
-              s = _re2.sub(r'(<application[^>]*>)', r'\1<receiver android:name="com.huixiang.huixiang.HuixiangWidgetProvider" android:exported="true">'
+              s = _re2.sub(r'(<application[^>]*>)', r'\1<receiver android:name="com.huixiang.huixiang.HuixiangWidgetProvider" android:label="回响" android:icon="@mipmap/ic_launcher" android:exported="true">'
                   r'<intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>'
                   r'<meta-data android:name="android.appwidget.provider" android:resource="@xml/hx_widget_info" /></receiver>', s, count=1)
           if '<queries>' not in s:
@@ -203,6 +210,7 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
 
   build_windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_windows
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
