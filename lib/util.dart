@@ -95,10 +95,32 @@ class TaskCard extends StatelessWidget {
       color: Theme.of(context).colorScheme.surface,
       clipBehavior: Clip.antiAlias,
       child: IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (col != null) Container(width: 5, color: col),
+        if (col != null) Container(width: 6, color: col),
         Expanded(child: child),
       ])),
     );
+  }
+}
+
+// 某个分类的提醒方式小标签：振动 / 音乐图标（供卡片副标题用）
+class CatAlertBadge extends StatelessWidget {
+  final Cat? cat;
+  final BuildContext context;
+  const CatAlertBadge({super.key, required this.cat, required this.context});
+  @override
+  Widget build(BuildContext context) {
+    if (cat == null) return const SizedBox.shrink();
+    final hasSound = cat!.soundPath != null && cat!.soundPath!.isNotEmpty;
+    final vibrateOff = cat!.vibrate == 2;
+    if (!hasSound && !vibrateOff) return const SizedBox.shrink();
+    final c = this.context;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (hasSound) Icon(Icons.music_note, size: 14, color: Util.purple(c)),
+      if (hasSound && vibrateOff) const SizedBox(width: 4),
+      if (vibrateOff) Icon(Icons.vibration, size: 14,
+          color: Util.ink2(c)),
+      if (vibrateOff) const Text('关振动', style: TextStyle(fontSize: 10)),
+    ]);
   }
 }
 
