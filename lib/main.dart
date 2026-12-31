@@ -7,7 +7,10 @@ import 'dialogs.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await initNotif();
+  // 通知初始化绝不阻塞 App 启动：即使它抛异常也要照常 runApp，避免白屏
+  try {
+    await initNotif();
+  } catch (_) {}
   runApp(const HuixiangApp());
 }
 
