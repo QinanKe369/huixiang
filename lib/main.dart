@@ -1,4 +1,4 @@
-// main.dart —— 回响 App 入口：底部导航 B 方案（今天/清单/＋/笔记库/设置）
+// main.dart —— 回响 App 入口：底部导航（今天/清单/＋/笔记库/设置）+ 页面左右滑动
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'notif.dart';
@@ -23,14 +23,18 @@ class _HuixiangAppState extends State<HuixiangApp> {
   void initState() { super.initState(); _loadTheme(); }
   Future<void> _loadTheme() async {
     final p = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() => dark = p.getBool('dark') ?? false);
   }
   ThemeData _theme(bool d) {
-    // 夜间护眼原则：底色深而不黑、文字降对比（不近白）、色彩降饱和（参考主流阅读/清单类夜间模式）
-    final bg = d ? const Color(0xFF1C221E) : const Color(0xFFEDF3EA);
-    final card = d ? const Color(0xFF262D27) : const Color(0xFFFBFDF9);
-    final ink = d ? const Color(0xFFC4CFBE) : const Color(0xFF24322A);
-    final purple = d ? const Color(0xFF8E81B8) : const Color(0xFF5B4B8A);
+    // 夜间模式：中性深灰（微信/系统同款路数），不用深绿；卡片浅一档、文字柔灰降刺眼
+    final bg = d ? const Color(0xFF2E2E2E) : const Color(0xFFEDF3EA);
+    final card = d ? const Color(0xFF383838) : const Color(0xFFFBFDF9);
+    final ink = d ? const Color(0xFFDEDEDE) : const Color(0xFF24322A);
+    final ink2 = d ? const Color(0xFFA6A6A6) : const Color(0xFF7C8B7F);
+    final purple = d ? const Color(0xFFA99BD4) : const Color(0xFF5B4B8A);
+    final red = d ? const Color(0xFFD08A96) : const Color(0xFFA63A50);
+    final hi = d ? const Color(0xFF454545) : const Color(0xFFE6EDE2);
     return ThemeData(
       useMaterial3: true,
       brightness: d ? Brightness.dark : Brightness.light,
@@ -40,11 +44,11 @@ class _HuixiangAppState extends State<HuixiangApp> {
         brightness: d ? Brightness.dark : Brightness.light,
       ).copyWith(
         primary: purple,
-        error: d ? const Color(0xFFB97A85) : const Color(0xFFA63A50),
+        error: red,
         surface: card,
         onSurface: ink,
-        onSurfaceVariant: d ? const Color(0xFF8A968A) : const Color(0xFF7C8B7F),
-        surfaceContainerHighest: d ? const Color(0xFF2F372F) : const Color(0xFFE6EDE2),
+        onSurfaceVariant: ink2,
+        surfaceContainerHighest: hi,
       ),
     );
   }
@@ -69,69 +73,106 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  int page = 0;
+  int page = 0; // 导航槽位：0 今天 1 清单 2 中央＋ 3 笔记库 4 设置
+  int rev = 0; // 数据版本号：数据一变 +1，各页在 didUpdateWidget 里重新读库 → 立刻刷新
+  bool _animating = false;
+  final _pc = PageController();
+
   void reload() {
-    rescheduleAll();
-    setState(() {});
+    rescheduleAll().catchError((_) {});
+    if (mounted) setState(() => rev++);
   }
+
+  Future<void> _goto(int slot) async {
+    if (slot == 2) { openQuickAdd(context, reload); return; }
+    if (page == slot) return;
+    final p = slot <= 1 ? slot : slot - 1; // 槽位 → 页序号(0..3)
+    setState(() => page = slot);
+    if (!_pc.hasClients) return;
+    _animating = true;
+    await _pc.animateToPage(p,
+        duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
+    _animating = false;
+  }
+
+  @override
+  void dispose() { _pc.dispose(); super.dispose(); }
+
   @override
   Widget build(BuildContext context) {
-    // 重建页面以刷新数据
-    final pages = [
-      TodayPage(key: ValueKey('today$page${DateTime.now().millisecondsSinceEpoch ~/ 60000}'), onChanged: reload),
-      ListsPage(key: ValueKey('lists$page'), onChanged: reload),
-      const SizedBox(), // 占位：中央加号
-      NotesPage(key: ValueKey('notes$page'), onChanged: reload),
-      SettingsPage(key: ValueKey('set$page'), onChanged: reload,
-          onTheme: widget.onThemeChanged),
-    ];
-    Widget body;
-    if (page == 2) {
-      // 点了中央加号 → 录入弹层，停留在原页面
-      body = pages[0];
-    } else {
-      body = pages[page];
-    }
     return Scaffold(
-      body: body,
-      floatingActionButton: SizedBox(
-        width: 48, height: 48,
-        child: FloatingActionButton(
-          backgroundColor: Theme.of(context).colorScheme.primary,
-          foregroundColor: Colors.white,
-          shape: const CircleBorder(),
-          child: const Icon(Icons.add, size: 24),
-          onPressed: () => openQuickAdd(context, reload),
-        ),
+      body: PageView(
+        controller: _pc,
+        onPageChanged: (i) {
+          if (_animating) return;
+          setState(() => page = i <= 1 ? i : i + 1);
+        },
+        children: [
+          TodayPage(onChanged: reload, rev: rev),
+          ListsPage(onChanged: reload, rev: rev),
+          NotesPage(onChanged: reload, rev: rev),
+          SettingsPage(onChanged: reload, rev: rev, onTheme: widget.onThemeChanged),
+        ],
       ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
-      bottomNavigationBar: BottomAppBar(
-        color: Theme.of(context).colorScheme.surface,
-        shape: const CircularNotchedRectangle(),
-        notchMargin: 4,
-        child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-          _navItem(context, 0, Icons.today_outlined, '今天'),
-          _navItem(context, 1, Icons.list_alt_outlined, '清单'),
-          const SizedBox(width: 52),
-          _navItem(context, 3, Icons.auto_stories_outlined, '笔记库'),
-          _navItem(context, 4, Icons.settings_outlined, '设置'),
-        ]),
-      ),
+      bottomNavigationBar: _bottomBar(context),
     );
   }
-  Widget _navItem(BuildContext context, int idx, IconData icon, String label) {
-    final on = page == idx;
-    return Expanded(
-      child: InkWell(
-        onTap: () => setState(() => page = idx),
-        child: Column(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 22, color: on ? Theme.of(context).colorScheme.primary
-              : Theme.of(context).colorScheme.onSurfaceVariant),
-          Text(label, style: TextStyle(fontSize: 11,
-              color: on ? Theme.of(context).colorScheme.primary
-                  : Theme.of(context).colorScheme.onSurfaceVariant,
+
+  // 底部导航：栏内四个图标按内嵌加号居中排布；加号半嵌进栏里（带一圈卡槽色边）
+  Widget _bottomBar(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final inset = MediaQuery.of(context).padding.bottom;
+    Widget item(int slot, IconData icon, String label) {
+      final on = page == slot;
+      final col = on ? cs.primary : cs.onSurfaceVariant;
+      return Expanded(child: InkWell(
+        onTap: () => _goto(slot),
+        child: Column(mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center, children: [
+          Icon(icon, size: 22, color: col),
+          const SizedBox(height: 2),
+          Text(label, style: TextStyle(fontSize: 11, color: col,
               fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
         ]),
+      ));
+    }
+    return SizedBox(
+      height: 94 + inset,
+      child: Stack(clipBehavior: Clip.none, children: [
+        Positioned(left: 0, right: 0, top: 26, bottom: 0, child: Material(
+          color: cs.surface,
+          elevation: 8,
+          shadowColor: Colors.black26,
+          child: Padding(padding: EdgeInsets.only(bottom: inset), child: Row(children: [
+            item(0, Icons.today_outlined, '今天'),
+            item(1, Icons.list_alt_outlined, '清单'),
+            const Expanded(child: SizedBox()),
+            item(3, Icons.auto_stories_outlined, '笔记库'),
+            item(4, Icons.settings_outlined, '设置'),
+          ])),
+        )),
+        Positioned(top: 0, left: 0, right: 0, child: Center(child: _centerAdd(context))),
+      ]),
+    );
+  }
+
+  Widget _centerAdd(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () => _goto(2),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        width: 62, height: 62,
+        padding: const EdgeInsets.all(5),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle, color: cs.surface,
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.22),
+              blurRadius: 8, offset: const Offset(0, 3))],
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary),
+          child: const Icon(Icons.add, color: Colors.white, size: 28),
+        ),
       ),
     );
   }
