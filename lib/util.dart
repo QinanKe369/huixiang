@@ -135,7 +135,7 @@ class _CatAlertSheetState extends State<_CatAlertSheet> {
       await player.stop();
       setState(() => previewing = null);
     } else {
-      await player.play(DeviceFile(path));
+      await player.play(DeviceFileSource(path));
       setState(() => previewing = path);
     }
   }
