@@ -46,8 +46,26 @@ jobs:
           g = 'android/app/build.gradle'
           t = open(g, encoding='utf-8').read()
           t = t.replace('compileSdk = flutter.compileSdkVersion', 'compileSdk = 35')
+          # 关闭 release 代码压缩/混淆：R8 会抹掉 flutter_local_notifications 内部 Gson TypeToken 的泛型签名，
+          # 导致 zonedSchedule 保存闹钟时报 Missing type parameter（所有定时提醒都排不上）。
+          import re
+          if 'minifyEnabled' in t:
+              t = re.sub(r'minifyEnabled\s+\w+', 'minifyEnabled false', t)
+          else:
+              t = re.sub(r'(release\s*\{)', r'\1\n            minifyEnabled false\n            shrinkResources false', t, count=1)
           open(g, 'w', encoding='utf-8').write(t)
-          print('manifest + gradle patched')
+          pg = (
+              '-keepattributes Signature, InnerClasses, EnclosingMethod\n'
+              '-keep class com.dexterous.flutterlocalnotifications.** { *; }\n'
+              '-dontwarn com.dexterous.flutterlocalnotifications.**\n'
+              '-keep class com.google.gson.** { *; }\n'
+              '-dontwarn com.google.gson.**\n'
+              '-keepclasseswithmembers class * {\n'
+              '    <init>(...);\n'
+              '}\n'
+          )
+          open('android/app/proguard-rules.pro', 'w', encoding='utf-8').write(pg)
+          print('manifest + gradle patched (minify disabled)')
           PY
           RES=android/app/src/main/res
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
