@@ -30,13 +30,13 @@ class WidgetQuoteDetailActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val text = intent.getStringExtra("text") ?: ""
-        val zh = intent.getStringExtra("zh") ?: ""
-        val src = intent.getStringExtra("src") ?: ""
+        val bodyText = intent.getStringExtra("text") ?: ""
+        val zhBody = intent.getStringExtra("zh") ?: ""
+        val srcLabel = intent.getStringExtra("src") ?: ""
         val mode = intent.getIntExtra("mode", 0)
         val autoSpeak = intent.getBooleanExtra("auto_speak", false)
         isEnglish = mode == 2
-        speakText = text
+        speakText = bodyText
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(0x66000000.toInt())
@@ -73,22 +73,22 @@ class WidgetQuoteDetailActivity : Activity() {
         card.addView(titleRow)
 
         card.addView(TextView(this).apply {
-            this.text = text; textSize = if (mode == 2) 20f else 19f
+            text = bodyText; textSize = if (mode == 2) 20f else 19f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(0xFF24322A.toInt()); setLineSpacing(0f, 1.45f)
             setPadding(0, dp(14), 0, dp(4))
         })
 
-        if (zh.isNotEmpty()) {
+        if (zhBody.isNotEmpty()) {
             card.addView(TextView(this).apply {
-                this.text = zh; textSize = 15f; setTextColor(0xFF3B4A40.toInt())
+                text = zhBody; textSize = 15f; setTextColor(0xFF3B4A40.toInt())
                 setLineSpacing(0f, 1.4f); setPadding(0, dp(6), 0, dp(4))
             })
         }
 
-        if (src.isNotEmpty()) {
+        if (srcLabel.isNotEmpty()) {
             card.addView(TextView(this).apply {
-                text = src; textSize = 13f; setTextColor(0xFF5B4B8A.toInt())
+                text = srcLabel; textSize = 13f; setTextColor(0xFF5B4B8A.toInt())
                 setPadding(0, dp(10), 0, dp(4))
             })
         }
