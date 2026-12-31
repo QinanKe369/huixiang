@@ -38,6 +38,17 @@ class Util {
       ? const Color(0xFF7FAE8B) : const Color(0xFF4C7A5A);
   static Color gold(BuildContext c) => Theme.of(c).brightness == Brightness.dark
       ? const Color(0xFFE3BC6C) : const Color(0xFFD9A441);
+  // 任务颜色色板（1~5 对应索引，0 = 无色）
+  static const List<Color> taskPalette = [
+    Color(0xFF5B4B8A), Color(0xFFA63A50), Color(0xFFD9A441), Color(0xFF4C7A5A),
+    Color(0xFF2F6F8F),
+  ];
+  static Color? taskColor(BuildContext c, int idx) {
+    if (idx < 1 || idx > taskPalette.length) return null;
+    final base = taskPalette[idx - 1];
+    return Theme.of(c).brightness == Brightness.dark
+        ? Color.lerp(base, Colors.white, 0.28)! : base;
+  }
 
   static String fmtDue(DateTime? d) {
     if (d == null) return '';
@@ -69,6 +80,41 @@ class Util {
 Future<String> getDbPath() async {
   final dir = await getDatabasesPath();
   return p.join(dir, 'huixiang.db');
+}
+
+// 任务卡片：可选左侧颜色条（任务颜色），今日/清单共用
+class TaskCard extends StatelessWidget {
+  final int color;
+  final Widget child;
+  const TaskCard({super.key, required this.color, required this.child});
+  @override
+  Widget build(BuildContext context) {
+    final col = Util.taskColor(context, color);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      color: Theme.of(context).colorScheme.surface,
+      clipBehavior: Clip.antiAlias,
+      child: IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (col != null) Container(width: 5, color: col),
+        Expanded(child: child),
+      ])),
+    );
+  }
+}
+
+// 任务左右滑时的背景条（右滑=完成，左滑=删除）
+Widget swipeBackground(BuildContext c, IconData icon, String label, Color color, Alignment align) {
+  return Container(
+    alignment: align,
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    decoration: BoxDecoration(color: color.withOpacity(0.88), borderRadius: BorderRadius.circular(12)),
+    child: Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(icon, color: Colors.white, size: 20),
+      const SizedBox(width: 6),
+      Text(label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+    ]),
+  );
 }
 
 Future<void> openDetail(BuildContext context, Task t, VoidCallback onChanged) =>
