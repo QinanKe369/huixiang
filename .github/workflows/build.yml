@@ -127,6 +127,17 @@ jobs:
               t = re.sub(r'(defaultConfig\s*\{)', r'\1\n            multiDexEnabled true', t, count=1)
           t += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:1.2.2'\n}\n"
           open(g, 'w', encoding='utf-8').write(t)
+          rg = 'android/build.gradle'
+          rt = open(rg, encoding='utf-8').read()
+          if 'kotlin-stdlib:1.8.22' not in rt:
+              rt += ('\nallprojects {\n    configurations.all {\n        resolutionStrategy {\n'
+                     "            force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'\n"
+                     "            force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'\n"
+                     "            force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'\n"
+                     "            force 'org.jetbrains.kotlin:kotlin-stdlib-common:1.8.22'\n"
+                     '        }\n    }\n}\n')
+              open(rg, 'w', encoding='utf-8').write(rt)
+              print('root gradle kotlin-stdlib forced to 1.8.22')
           pg = (
               '-keepattributes Signature, InnerClasses, EnclosingMethod\n'
               '-keep class com.dexterous.flutterlocalnotifications.** { *; }\n'
@@ -192,7 +203,7 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
 
   build_windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -233,7 +244,7 @@ jobs:
           if (-not (Test-Path "huixiang-setup-v1.0.0.exe")) { throw "installer not produced" }
 
       - name: 上传 Windows 产物
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: huixiang-windows
