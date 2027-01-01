@@ -161,7 +161,9 @@ object FlashStore {
     private const val RANGE_TOKEN = "$RANGE_PERIOD\\s*\\d{1,2}\\s*(?:$RANGE_HM|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)?"
     // 带分钟精度的时钟标记（语音逗号写法用；两边都必须带分钟）
     private const val RANGE_MIN_TOKEN = "$RANGE_PERIOD\\s*\\d{1,2}\\s*(?:$RANGE_HM|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?))"
-    private val RANGE_RE = Regex("(从|自)?\\s*($RANGE_TOKEN)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?\\s*(?:一直|直接)?(?:到|至|~|～|—|–|－|-)\\s*($RANGE_TOKEN)")
+    private const val RANGE_SEP_PUNCT = "[\\s，,、；;]*"
+    // 「到」前后可能带语音多出来的逗号/顿号/空格：上午6:49，到上午6:50睡觉
+    private val RANGE_RE = Regex("(从|自)?$RANGE_SEP_PUNCT($RANGE_TOKEN)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?$RANGE_SEP_PUNCT(?:一直|直接)?$RANGE_SEP_PUNCT(?:到|至|~|～|—|–|－|-)$RANGE_SEP_PUNCT($RANGE_TOKEN)")
     private val COMMA_RANGE_RE = Regex("(从|自)?\\s*($RANGE_MIN_TOKEN)\\s*(?:[，,、；;]|\\s+)\\s*($RANGE_MIN_TOKEN)")
     private val SINGLE_CLOCK_RE = Regex("(凌晨|早上|上午|中午|下午|晚上|夜里)?\\s*(\\d{1,2})\\s*(?:[:：]\\s*\\d{1,2}|[.。]\\s*\\d{2}|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)")
 
@@ -326,7 +328,8 @@ object FlashStore {
                 c2.set(Calendar.HOUR_OF_DAY, h2); c2.set(Calendar.MINUTE, b.second)
                 c2.set(Calendar.SECOND, 0); c2.set(Calendar.MILLISECOND, 0)
                 if (!c2.after(c1)) c2.add(Calendar.DAY_OF_MONTH, 1)
-                if (!hasDate && c1.timeInMillis < nowMs) {
+                // 只有结束时间也过去了才顺延到明天；时间段进行中（已开始未结束）保持今天
+                if (!hasDate && c2.timeInMillis < nowMs) {
                     c1.add(Calendar.DAY_OF_MONTH, 1)
                     c2.add(Calendar.DAY_OF_MONTH, 1)
                 }

@@ -29,8 +29,11 @@ const String _minuteTokenPat =
     '$_periodPat\\s*\\d{1,2}\\s*(?:$_hmPat|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?))';
 
 // 显式分隔符：到 / 至 / ~ / ～ / — / – / － / -
+// 语音转文字常在「到」前后多出逗号/顿号/空格：「上午6:49，到上午6:50睡觉」「6:49 到，6:50」
+const String _sepPunct = r'[\s，,、；;]*';
 final _rangeRe = RegExp(
-    '(从|自)?\\s*($_tokenPat)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?\\s*(?:一直|直接)?(?:到|至|~|～|—|–|－|-)\\s*($_tokenPat)');
+    '(从|自)?$_sepPunct($_tokenPat)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?$_sepPunct'
+    '(?:一直|直接)?$_sepPunct(?:到|至|~|～|—|–|－|-)$_sepPunct($_tokenPat)');
 // 语音输入把「到」识别成逗号/顿号/空格：6:21，6:22睡觉、6.21、6.22睡觉、6:21 6:22睡觉
 // 两边都必须带分钟，防止把两条独立的事误当成时间段
 final _commaRangeRe = RegExp(
@@ -128,7 +131,8 @@ String fmtClockCn(int h, int m) {
   var sd = DateTime(day.year, day.month, day.day, h1, a.m);
   var ed = DateTime(day.year, day.month, day.day, h2, b.m);
   if (!ed.isAfter(sd)) ed = ed.add(const Duration(days: 1));
-  if (!hasDate && sd.isBefore(n)) {
+  // 只有结束时间也过去了才顺延到明天；如果时间段正在进行中（已开始、还没结束），保持今天不动
+  if (!hasDate && ed.isBefore(n)) {
     sd = sd.add(const Duration(days: 1));
     ed = ed.add(const Duration(days: 1));
   }
