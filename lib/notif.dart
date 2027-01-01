@@ -421,13 +421,30 @@ Future<void> snoozeTask10Min(Task t) async {
 // 注意：侧边速记里带时间录入的任务由原生闹钟直接接管（不开 App 也能准点震），这里同步并跳过，绝不重复响两次。
 Future<void> rescheduleAll() async {
   if (!Platform.isAndroid) return;
-  try { await plugin.cancelAll(); } catch (_) {}
   List<Task> tasks;
   List<Cat> cats;
   try {
     tasks = await DB.tasks();
     cats = await DB.cats();
   } catch (_) { return; }
+  // 只清掉「还没弹出来」的待发通知再重排；已经弹在通知栏里的旧通知不动，
+  // 避免把同一分钟另一条任务刚弹出来的开始提醒一起抹掉（以前用 plugin.cancelAll() 会全清）
+  final nowD = DateTime.now();
+  for (final t in tasks) {
+    final id = t.id;
+    if (id == null) continue;
+    if (t.due != null && t.due!.isAfter(nowD)) {
+      try { await plugin.cancel(id); } catch (_) {}
+      if (t.leadMin > 0) { try { await plugin.cancel(50000000 + id); } catch (_) {} }
+    }
+    if (t.end != null && t.end!.isAfter(nowD)) {
+      try { await plugin.cancel(55000000 + id); } catch (_) {}
+    }
+    try { await plugin.cancel(70000000 + id); } catch (_) {}
+    for (var k = 1; k <= 5; k++) {
+      try { await plugin.cancel(90000000 + id * 10 + k); } catch (_) {}
+    }
+  }
   final nativeCandidates = <Map<String, dynamic>>[];
   for (final t in tasks) {
     if (t.id != null && t.dueMs != null) nativeCandidates.add({'id': t.id, 'dueMs': t.dueMs});

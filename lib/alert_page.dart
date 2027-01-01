@@ -12,7 +12,9 @@ import 'quotes_lib.dart';
 class StrongAlertPage extends StatefulWidget {
   final Task task;
   final VoidCallback onHandled;
-  const StrongAlertPage({super.key, required this.task, required this.onHandled});
+  /// 本次提醒的来源：false=开始闹钟/开始通知，true=结束闹钟/结束通知；null=按当前时间推断（兼容旧入口）
+  final bool? endTrigger;
+  const StrongAlertPage({super.key, required this.task, required this.onHandled, this.endTrigger});
 
   @override
   State<StrongAlertPage> createState() => _StrongAlertPageState();
@@ -105,8 +107,9 @@ class _StrongAlertPageState extends State<StrongAlertPage> {
         final tasks = await DB.tasks();
         fresh = tasks.where((x) => x.id == widget.task.id).firstOrNull;
       } catch (_) {}
-      // 时间段任务「进行中」（还没到结束时间）→ 此刻是开始提醒
-      final rangeStart = fresh != null && isRangeStartPending(fresh);
+      // 时间段任务本次是「开始提醒」还是「结束提醒」：优先按本次触发的闹钟来源判断，没有来源才按时间推断
+      final rangeStart = fresh != null && fresh.isRange &&
+          (widget.endTrigger != null ? !widget.endTrigger! : isRangeStartPending(fresh));
       if (kind == 'done') {
         if (rangeStart) {
           // 开始提醒上点「完成」：只确认开始，不划掉任务，任务留在待办，结束提醒保留
@@ -139,9 +142,10 @@ class _StrongAlertPageState extends State<StrongAlertPage> {
   Widget build(BuildContext context) {
     final t = widget.task;
     final s = spec ?? const VibSpec('强提醒', 1000, 500, 60, 2, 2);
-    // 时间段任务：未到结束时间 = 开始提醒；已到结束时间 = 结束提醒
-    final rangeStart = t.isRange && DateTime.now().isBefore(t.end!);
-    final rangeEnd = t.isRange && !DateTime.now().isBefore(t.end!);
+    // 时间段任务：按本次触发的来源区分开始/结束提醒；没有来源时按当前时间推断
+    final isR = t.isRange;
+    final rangeStart = isR && (widget.endTrigger != null ? !widget.endTrigger! : DateTime.now().isBefore(t.end!));
+    final rangeEnd = isR && (widget.endTrigger != null ? widget.endTrigger! : !DateTime.now().isBefore(t.end!));
     return PopScope(
       onPopInvoked: (didPop) { if (didPop) stopForegroundAlert(); },
       child: Scaffold(

@@ -18,28 +18,58 @@ const _weekMap = {
   '星期一': 1, '星期二': 2, '星期三': 3, '星期四': 4, '星期五': 5, '星期六': 6, '星期日': 7, '星期天': 7,
 };
 
-final _periodPat = r'(?:凌晨|早上|上午|中午|下午|晚上|夜里)?';
-final _tokenPat =
-    '$_periodPat\\s*\\d{1,2}\\s*(?:[:：]\\s*\\d{1,2}|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)?';
+const String _periodPat = r'(?:凌晨|早上|上午|中午|下午|晚上|夜里)?';
+// 时:分 / 时：分 / 时.分 / 时。分（语音输入法常把冒号写成点）
+const String _hmPat = r'(?:[:：]\s*\d{1,2}|[.。]\s*\d{2})';
+// 时钟标记（分钟可省略）
+const String _tokenPat =
+    '$_periodPat\\s*\\d{1,2}\\s*(?:$_hmPat|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)?';
+// 带分钟精度的时钟标记（用于逗号/顿号/空格分隔的语音写法，避免「9点开会，10点吃饭」被误判）
+const String _minuteTokenPat =
+    '$_periodPat\\s*\\d{1,2}\\s*(?:$_hmPat|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?))';
+
+// 显式分隔符：到 / 至 / ~ / ～ / — / – / － / -
 final _rangeRe = RegExp(
     '(从|自)?\\s*($_tokenPat)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?\\s*(?:一直|直接)?(?:到|至|~|～|—|–|－|-)\\s*($_tokenPat)');
+// 语音输入把「到」识别成逗号/顿号/空格：6:21，6:22睡觉、6.21、6.22睡觉、6:21 6:22睡觉
+// 两边都必须带分钟，防止把两条独立的事误当成时间段
+final _commaRangeRe = RegExp(
+    '(从|自)?\\s*($_minuteTokenPat)\\s*(?:[，,、；;]|\\s+)\\s*($_minuteTokenPat)');
+// 单点时间：下午3点 / 9点半 / 6:21 / 6.21
 final _clockRe = RegExp(
-    r'(凌晨|早上|上午|中午|下午|晚上|夜里)?\s*(\d{1,2})\s*(?:[:：]\s*(\d{1,2})|(?:点|时)\s*(半|(\d{1,2})\s*分?)?)?');
+    '(凌晨|早上|上午|中午|下午|晚上|夜里)?\\s*(\\d{1,2})\\s*(?:[:：]\\s*\\d{1,2}|[.。]\\s*\\d{2}|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)');
 
 ({int h, int m, String? period})? _parseClock(String token) {
-  final m = _clockRe.firstMatch(token.trim());
-  if (m == null) return null;
-  final h = int.parse(m.group(2)!);
+  final s = token.trim();
+  final m0 = RegExp(r'^(凌晨|早上|上午|中午|下午|晚上|夜里)?\s*(\d{1,2})\s*(.*)$').firstMatch(s);
+  if (m0 == null) return null;
+  final period = m0.group(1);
+  final h = int.parse(m0.group(2)!);
+  final tail = m0.group(3)!.trim();
   var mi = 0;
-  if (m.group(3) != null) {
-    mi = int.parse(m.group(3)!);
-  } else if (m.group(4) == '半') {
-    mi = 30;
-  } else if (m.group(5) != null) {
-    mi = int.parse(m.group(5)!);
+  if (tail.isNotEmpty) {
+    if (tail.startsWith(':') || tail.startsWith('：')) {
+      final mm = RegExp(r'^\d{1,2}').firstMatch(tail.substring(1).trim());
+      if (mm == null) return null;
+      mi = int.parse(mm.group(0)!);
+    } else if (tail.startsWith('.') || tail.startsWith('。')) {
+      final mm = RegExp(r'^\d{2}').firstMatch(tail.substring(1).trim());
+      if (mm == null) return null;
+      mi = int.parse(mm.group(0)!);
+    } else if (tail.startsWith('点') || tail.startsWith('时')) {
+      final rest = tail.substring(1).trim();
+      if (rest.startsWith('半')) {
+        mi = 30;
+      } else {
+        final mm = RegExp(r'^\d{1,2}').firstMatch(rest);
+        if (mm != null) mi = int.parse(mm.group(0)!);
+      }
+    } else {
+      return null;
+    }
   }
   if (h > 23 || mi > 59) return null;
-  return (h: h, m: mi, period: m.group(1));
+  return (h: h, m: mi, period: period);
 }
 
 int _applyPeriod(int h, String? period) {
@@ -67,10 +97,44 @@ int _applyPeriod(int h, String? period) {
 String fmtClockCn(int h, int m) {
   final mm = m.toString().padLeft(2, '0');
   if (h < 6) return '凌晨$h:$mm';
+  if (h < 9) return '早上$h:$mm';
   if (h < 12) return '上午$h:$mm';
   if (h == 12) return '中午12:$mm';
   if (h < 18) return '下午${h - 12}:$mm';
   return '晚上${h - 12}:$mm';
+}
+
+/// 推算时间段的开始/结束：
+/// - 结束时刻晚于或等于开始（同一天内）：按同一时段处理，如 6:21~6:22 就是早上 6:22 结束；
+/// - 只有结束时间真的早于开始时间才往后推：
+///   晚上10点到2点 → 次日凌晨2点；上午11点到4点 → 下午4点(16:00)。
+({DateTime start, DateTime end, String label})? _resolveRange(
+    ({int h, int m, String? period}) a, ({int h, int m, String? period}) b,
+    DateTime day, DateTime n, bool hasDate) {
+  var h1 = _applyPeriod(a.h, a.period);
+  var h2 = _applyPeriod(b.h, b.period);
+  if (b.period == null) {
+    // 关键修复：按「时+分」比较，不能只比小时（否则 6:21~6:22 会被当成 6:21~18:22）
+    final m1 = h1 * 60 + a.m;
+    final m2 = h2 * 60 + b.m;
+    if (m2 <= m1) {
+      if (h1 >= 18 && h2 <= 6) {
+        h2 += 24; // 晚上10点到2点 → 次日凌晨2点
+      } else if (h2 < 12) {
+        h2 += 12; // 上午11点到4点 → 下午4点
+      }
+    }
+  }
+  var sd = DateTime(day.year, day.month, day.day, h1, a.m);
+  var ed = DateTime(day.year, day.month, day.day, h2, b.m);
+  if (!ed.isAfter(sd)) ed = ed.add(const Duration(days: 1));
+  if (!hasDate && sd.isBefore(n)) {
+    sd = sd.add(const Duration(days: 1));
+    ed = ed.add(const Duration(days: 1));
+  }
+  final crossDay = ed.year != sd.year || ed.month != sd.month || ed.day != sd.day;
+  final lbl = '${fmtClockCn(sd.hour, sd.minute)}–${crossDay ? '次日' : ''}${fmtClockCn(ed.hour, ed.minute)}';
+  return (start: sd, end: ed, label: lbl);
 }
 
 /// 把解析结果展开成要入库的任务列表：
@@ -150,73 +214,44 @@ ParsedInput parseQuick(String raw, {DateTime? now}) {
     s = s.replaceAll(md.group(0)!, '');
   }
 
-  // 时间段：如「从上午11:00到下午4:00睡觉」→ 开始 & 结束各一次提醒
+  // 时间段：如「从上午11:00到下午4:00睡觉」「6:21，6:22睡觉」「6.21到6.22睡觉」→ 开始 & 结束各一次提醒
   bool isRange = false;
-  final rm = _rangeRe.firstMatch(s);
+  final rm = _rangeRe.firstMatch(s) ?? _commaRangeRe.firstMatch(s);
   if (rm != null) {
     final a = _parseClock(rm.group(2)!);
     final b = _parseClock(rm.group(3)!);
     if (a != null && b != null) {
-      var h1 = _applyPeriod(a.h, a.period);
-      var h2 = _applyPeriod(b.h, b.period);
-      if (b.period == null && h2 <= h1) {
-        if (h1 >= 18 && h2 <= 6) {
-          h2 += 24; // 晚上10点到2点 → 次日凌晨2点
-        } else {
-          h2 += 12; // 上午11点到4点 → 下午4点
+      final r = _resolveRange(a, b, day, n, hasDate);
+      if (r != null) {
+        due = r.start;
+        dueEnd = r.end;
+        rangeLabel = r.label;
+        isRange = true;
+        if (!hasDate && (r.start.year != n.year || r.start.month != n.month || r.start.day != n.day)) {
+          chips.add('明天');
         }
+        chips.add('时间段 ${r.label}');
+        chips.add('开始 ${fmtClockCn(r.start.hour, r.start.minute)} / 结束 ${fmtClockCn(r.end.hour, r.end.minute)} 各一次提醒');
+        s = s.replaceFirst(rm.group(0)!, '');
       }
-      var sd = DateTime(day.year, day.month, day.day, h1, a.m);
-      var ed = DateTime(day.year, day.month, day.day, h2, b.m);
-      if (!ed.isAfter(sd)) ed = ed.add(const Duration(days: 1));
-      if (!hasDate && sd.isBefore(n)) {
-        sd = sd.add(const Duration(days: 1));
-        ed = ed.add(const Duration(days: 1));
-        chips.add('明天');
-      }
-      final crossDay = ed.day != sd.day || ed.month != sd.month || ed.year != sd.year;
-      final lbl = '${fmtClockCn(sd.hour, sd.minute)}–${crossDay ? '次日' : ''}${fmtClockCn(ed.hour, ed.minute)}';
-      due = sd;
-      dueEnd = ed;
-      rangeLabel = lbl;
-      isRange = true;
-      chips.add('时间段 $lbl');
-      chips.add('开始 ${fmtClockCn(sd.hour, sd.minute)} / 结束 ${fmtClockCn(ed.hour, ed.minute)} 各一次提醒');
-      s = s.replaceFirst(rm.group(0)!, '');
     }
   }
 
-  // 时间点：X点[半|X分] / X:XX / X点半（单点时间才走这里）
+  // 时间点：X点[半|X分] / X:XX / X.XX / X点半（单点时间才走这里）
   if (!isRange) {
-    int? hh; int mm = 0;
-    final t1 = RegExp(r'(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})[点时:：]\s*(半|(\d{1,2})分?)?').firstMatch(s);
-    if (t1 != null) {
-      hh = int.parse(t1.group(2)!);
-      if (t1.group(3) == '半') mm = 30;
-      if (t1.group(4) != null) mm = int.parse(t1.group(4)!);
-      final period = t1.group(1);
-      if (hh < 12 && period != null) {
-        if (period == '下午' || period == '晚上') hh = hh == 12 ? 12 : hh + 12;
-        if (period == '中午' && hh < 12) hh += 12;
-      } else if (hh <= 8 && period == null && RegExp('早|上午').hasMatch(raw)) {
-        // 保持原值
-      }
-      if (hh >= 0 && hh < 24) {
-        s = s.replaceFirst(t1.group(0)!, '');
-      } else {
-        hh = null;
-      }
-    }
-
-    if (hh != null) {
-      var d = DateTime(day.year, day.month, day.day, hh, mm);
+    final t1 = _clockRe.firstMatch(s);
+    final c = t1 == null ? null : _parseClock(t1.group(0)!);
+    if (t1 != null && c != null) {
+      final hh = _applyPeriod(c.h, c.period);
+      var d = DateTime(day.year, day.month, day.day, hh, c.m);
       // 只说了时间点（没写哪天）且今天这个点已过 → 自动顺延到明天同一时刻
       if (!hasDate && d.isBefore(n)) {
         d = d.add(const Duration(days: 1));
         chips.add('明天');
       }
       due = d;
-      chips.add('时间 ${hh.toString().padLeft(2, '0')}:${mm.toString().padLeft(2, '0')}');
+      s = s.replaceFirst(t1.group(0)!, '');
+      chips.add('时间 ${hh.toString().padLeft(2, '0')}:${c.m.toString().padLeft(2, '0')}');
     } else if (hasDate) {
       due = DateTime(day.year, day.month, day.day, 9, 0); // 只有日期时默认早上9点
     }

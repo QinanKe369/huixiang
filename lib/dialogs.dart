@@ -287,9 +287,47 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
   List<Cat> cats = [];
   List<int> pinned = [];
   String? echoLabel;
+  int? _origDueMs;
+  int? _origEndMs;
+  bool _titleSynced = false;
+  String _syncNote = '';
+
+  // 改标题时识别标题里的时间（单点 / 时间段），同步下面的提醒时间
+  void _onTitleChanged(String text) {
+    final p = parseQuick(text);
+    if (p.due == null) {
+      // 标题里没有写时间：保持原来的提醒不变（若之前是标题同步出来的，还原回进入时的提醒）
+      setState(() {
+        if (_titleSynced) {
+          t.dueMs = _origDueMs;
+          t.endMs = _origEndMs;
+          _titleSynced = false;
+        }
+        _syncNote = '';
+      });
+      return;
+    }
+    final nd = p.due!.millisecondsSinceEpoch;
+    final ne = p.isRange ? p.dueEnd!.millisecondsSinceEpoch : null;
+    if (nd == t.dueMs && ne == t.endMs) {
+      if (_syncNote.isNotEmpty) setState(() => _syncNote = '');
+      return;
+    }
+    setState(() {
+      t.dueMs = nd;
+      t.endMs = ne;
+      _titleSynced = true;
+      _syncNote = p.isRange
+          ? '已按标题同步为时间段 ${p.rangeLabel}（开始、结束各提醒一次）'
+          : '已按标题同步提醒：${Util.fmtDue(t.due)}';
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _origDueMs = widget.task.dueMs;
+    _origEndMs = widget.task.endMs;
     titleCtrl = TextEditingController(text: widget.task.title);
     tagsCtrl = TextEditingController(text: widget.task.tags.join(', '));
     final rawNote = widget.task.note;
@@ -317,6 +355,8 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
     final oldDue = t.due; final oldEnd = t.end;
     final newDue = DateTime(date.year, date.month, date.day, tt.hour, tt.minute);
     setState(() {
+      _titleSynced = false; // 手动选过时间后，以手动选的为准，直到标题再次改动
+      _syncNote = '';
       t.dueMs = newDue.millisecondsSinceEpoch;
       // 时间段任务改时间时保持原来的时长
       if (oldEnd != null && oldDue != null && oldEnd.isAfter(oldDue)) {
@@ -386,6 +426,7 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
         child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             TextField(controller: titleCtrl, style: const TextStyle(fontSize: 16),
+                onChanged: _onTitleChanged,
                 decoration: const InputDecoration(labelText: '标题')),
             Padding(padding: const EdgeInsets.only(top: 8),
               child: TaskVoiceRecorderBox(
@@ -466,8 +507,11 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
               TextButton(onPressed: _pickDue, child: Text(
                   t.due == null ? '设置提醒时间' : '提醒：${Util.fmtDueRange(t.due, t.end)}')),
               if (t.due != null) IconButton(icon: const Icon(Icons.clear, size: 16),
-                  onPressed: () => setState(() { t.dueMs = null; t.endMs = null; })),
+                  onPressed: () => setState(() { t.dueMs = null; t.endMs = null; _titleSynced = false; _syncNote = ''; })),
             ]),
+            if (_syncNote.isNotEmpty)
+              Padding(padding: const EdgeInsets.only(left: 4, bottom: 4),
+                child: Text(_syncNote, style: TextStyle(fontSize: 12, color: Util.purple(context), fontWeight: FontWeight.w600))),
             // 提醒方式（任务级）
             const SizedBox(height: 4),
             Text('提醒方式', style: TextStyle(fontSize: 12, color: Util.ink2(context))),

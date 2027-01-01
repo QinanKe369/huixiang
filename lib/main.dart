@@ -81,6 +81,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _pc = PageController();
   Timer? _tick;
   bool _alertOpen = false;
+  final List<_PendingAlert> _alertQueue = [];
+  bool _draining = false;
   final Set<String> _seenRoundKeys = {};
   int _lastNativeRev = -1;
   bool _sigBusy = false;
@@ -180,8 +182,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (tid == null || tid <= 0) return;
     final t = await _findTask(tid);
     if (t == null) return;
+    // 这条通知是开始提醒还是结束提醒：结束通知 id = 55000000 + taskId，开始通知 id = taskId
+    final isEndNotif = notifId >= 55000000 && notifId < 60000000 && notifId - 55000000 == tid;
+    final bool startTrigger = t.isRange &&
+        (isEndNotif ? false : (notifId == tid ? true : isRangeStartPending(t)));
     if (actionId == 'done') {
-      if (isRangeStartPending(t)) {
+      if (startTrigger) {
         // 时间段「开始提醒」：只确认开始，不划掉任务，任务留待办，结束提醒保留
         await ackRangeStart(t);
       } else {
@@ -192,7 +198,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     if (actionId == 'snooze10') {
-      if (isRangeStartPending(t)) {
+      if (startTrigger) {
         await ackRangeStart(t); // 只停开始这一次，结束提醒保留
         await snoozeTask10Min(t);
       } else {
@@ -204,43 +210,73 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SnackBar(content: Text('已延后 10 分钟再提醒')));
       return;
     }
-    // 点击通知正文 / 全屏 intent 拉起：打开全屏强提醒页（用户主动点击，不受开关限制）
-    await _openAlert(t, force: true);
+    // 点击通知正文 / 全屏 intent 拉起：打开全屏强提醒页（带上是开始还是结束通知）
+    final bool? endTrigger = t.isRange ? (isEndNotif ? true : (notifId == tid ? false : null)) : null;
+    await _openAlert(t, force: true, endTrigger: endTrigger);
   }
 
   Future<void> _checkDueRounds() async {
-    if (_alertOpen || !mounted) return;
+    if (!mounted) return;
     if (!await strongAlertEnabled()) return;
     List<Task> tasks;
     try { tasks = await DB.tasks(); } catch (_) { return; }
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final t in tasks) {
-      if (t.id == null || t.done || t.deletedAtMs != null || t.dueMs == null) continue;
-      final spec = await resolveVibSpec(t);
-      final isRange = t.isRange;
-      final triggers = <int>[t.dueMs!];
-      if (isRange) {
+      final id = t.id;
+      if (id == null || t.done || t.deletedAtMs != null || t.dueMs == null) continue;
+      // 每条提醒带上触发来源：(触发时间, 是否结束提醒)
+      final triggers = <(int, bool)>[(t.dueMs!, false)];
+      if (t.isRange) {
         // 时间段任务：开始、结束各弹一次（不叠加补提醒）
-        triggers.add(t.endMs!);
-      } else if (spec.gapMin > 0 && spec.repeatMax > 0) {
-        final n = spec.repeatMax.clamp(0, 5);
-        for (var k = 1; k <= n; k++) {
-          triggers.add(t.dueMs! + k * spec.gapMin * 60000);
+        triggers.add((t.endMs!, true));
+      } else {
+        final spec = await resolveVibSpec(t);
+        if (spec.gapMin > 0 && spec.repeatMax > 0) {
+          final n = spec.repeatMax.clamp(0, 5);
+          for (var k = 1; k <= n; k++) {
+            triggers.add((t.dueMs! + k * spec.gapMin * 60000, false));
+          }
         }
       }
-      for (final tr in triggers) {
-        final key = '${t.id}_$tr';
+      for (final (tr, isEnd) in triggers) {
+        final key = '${id}_$tr';
         if (tr <= now && now - tr < 45000 && !_seenRoundKeys.contains(key)) {
           _seenRoundKeys.add(key);
-          await _openAlert(t, force: false, alreadyMarked: true);
-          return;
+          // 同一分钟有另一条提醒正在弹时不丢弃：排队，等当前提醒处理完立刻接着弹
+          _queueAlert(id, isEnd);
         }
       }
     }
+    if (!_alertOpen) await _drainAlertQueue();
   }
 
-  Future<void> _openAlert(Task t, {required bool force, bool alreadyMarked = false}) async {
-    if (_alertOpen || !mounted) return;
+  void _queueAlert(int taskId, bool endTrigger) {
+    if (_alertQueue.any((e) => e.taskId == taskId && e.endTrigger == endTrigger)) return;
+    if (_alertQueue.length >= 12) return;
+    _alertQueue.add(_PendingAlert(taskId, endTrigger));
+  }
+
+  Future<void> _drainAlertQueue() async {
+    if (_draining || _alertOpen || !mounted) return;
+    _draining = true;
+    try {
+      while (mounted && !_alertOpen && _alertQueue.isNotEmpty) {
+        final item = _alertQueue.removeAt(0);
+        final t = await _findTask(item.taskId);
+        if (t == null || t.done || t.deletedAtMs != null) continue;
+        if (item.endTrigger && !t.isRange) continue;
+        await _openAlert(t, force: true, endTrigger: t.isRange ? item.endTrigger : null);
+      }
+    } finally { _draining = false; }
+  }
+
+  Future<void> _openAlert(Task t, {required bool force, bool? endTrigger}) async {
+    if (_alertOpen) {
+      // 已有提醒正在显示：这次排队，不丢（例如上一条的结束提醒 + 下一条的开始提醒同一分钟到点）
+      final id = t.id;
+      if (id != null) _queueAlert(id, endTrigger == true);
+      return;
+    }
     if (!force) {
       if (!await strongAlertEnabled()) return;
     }
@@ -248,10 +284,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       await Navigator.of(context).push(MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => StrongAlertPage(task: t, onHandled: reload),
+        builder: (_) => StrongAlertPage(task: t, endTrigger: endTrigger, onHandled: reload),
       ));
     } finally {
       _alertOpen = false;
+      // 排在后面的提醒接着弹
+      if (_alertQueue.isNotEmpty && mounted) {
+        Future.microtask(() { if (mounted) _drainAlertQueue(); });
+      }
     }
   }
 
@@ -335,4 +375,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ]),
     );
   }
+}
+
+/// 待弹出的强提醒（同一分钟多条提醒排队用，避免上一条的结束提醒把下一条的开始提醒挤掉）
+class _PendingAlert {
+  final int taskId;
+  final bool endTrigger;
+  _PendingAlert(this.taskId, this.endTrigger);
 }

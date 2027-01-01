@@ -156,19 +156,38 @@ object FlashStore {
     // ---------------- 一句话时间/优先级解析（与 lib/nlp.dart 一致） ----------------
     // 时间段解析：「上午11:00到下午4:00睡觉」「晚上10点到凌晨2点」「11点到4点」等 → 一条任务，开始/结束各提醒一次
     private const val RANGE_PERIOD = "(?:凌晨|早上|上午|中午|下午|晚上|夜里)?"
-    private const val RANGE_TOKEN = "$RANGE_PERIOD\\s*\\d{1,2}\\s*(?:[:：]\\s*\\d{1,2}|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)?"
+    // 时:分 / 时：分 / 时.分 / 时。分（语音输入法常把冒号写成点）
+    private const val RANGE_HM = "(?:[:：]\\s*\\d{1,2}|[.。]\\s*\\d{2})"
+    private const val RANGE_TOKEN = "$RANGE_PERIOD\\s*\\d{1,2}\\s*(?:$RANGE_HM|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)?"
+    // 带分钟精度的时钟标记（语音逗号写法用；两边都必须带分钟）
+    private const val RANGE_MIN_TOKEN = "$RANGE_PERIOD\\s*\\d{1,2}\\s*(?:$RANGE_HM|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?))"
     private val RANGE_RE = Regex("(从|自)?\\s*($RANGE_TOKEN)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?\\s*(?:一直|直接)?(?:到|至|~|～|—|–|－|-)\\s*($RANGE_TOKEN)")
-    private val CLOCK_TOKEN_RE = Regex("""^(凌晨|早上|上午|中午|下午|晚上|夜里)?\s*(\d{1,2})\s*(?:[:：]\s*(\d{1,2})|(?:点|时)\s*(半|(\d{1,2})\s*分?)?)?$""")
+    private val COMMA_RANGE_RE = Regex("(从|自)?\\s*($RANGE_MIN_TOKEN)\\s*(?:[，,、；;]|\\s+)\\s*($RANGE_MIN_TOKEN)")
+    private val SINGLE_CLOCK_RE = Regex("(凌晨|早上|上午|中午|下午|晚上|夜里)?\\s*(\\d{1,2})\\s*(?:[:：]\\s*\\d{1,2}|[.。]\\s*\\d{2}|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)")
 
     private fun parseClockToken(token: String): Triple<Int, Int, String>? {
-        val m = CLOCK_TOKEN_RE.find(token.trim()) ?: return null
+        val s = token.trim()
+        val m = Regex("""^(凌晨|早上|上午|中午|下午|晚上|夜里)?\s*(\d{1,2})\s*(.*)$""").find(s) ?: return null
         val h = m.groupValues[2].toIntOrNull() ?: return null
+        val period = m.groupValues[1]
+        val tail = m.groupValues[3].trim()
         var mi = 0
-        if (m.groupValues[3].isNotEmpty()) mi = m.groupValues[3].toIntOrNull() ?: 0
-        else if (m.groupValues[4] == "半") mi = 30
-        else if (m.groupValues[5].isNotEmpty()) mi = m.groupValues[5].toIntOrNull() ?: 0
+        if (tail.isNotEmpty()) {
+            when {
+                tail.startsWith(":") || tail.startsWith("：") ->
+                    mi = Regex("""^(\d{1,2})""").find(tail.substring(1).trim())?.groupValues?.get(1)?.toIntOrNull() ?: return null
+                tail.startsWith(".") || tail.startsWith("。") ->
+                    mi = Regex("""^(\d{2})""").find(tail.substring(1).trim())?.groupValues?.get(1)?.toIntOrNull() ?: return null
+                tail.startsWith("点") || tail.startsWith("时") -> {
+                    val rest = tail.substring(1).trim()
+                    mi = if (rest.startsWith("半")) 30
+                    else Regex("""^(\d{1,2})""").find(rest)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                }
+                else -> return null
+            }
+        }
         if (h > 23 || mi > 59) return null
-        return Triple(h, mi, m.groupValues[1])
+        return Triple(h, mi, period)
     }
 
     private fun applyPeriodH(h0: Int, period: String): Int {
@@ -192,6 +211,7 @@ object FlashStore {
         val h12 = if (h % 12 == 0) 12 else h % 12
         val p = when {
             h < 6 -> "凌晨"
+            h < 9 -> "早上"
             h < 12 -> "上午"
             h == 12 -> "中午"
             h < 18 -> "下午"
@@ -282,17 +302,22 @@ object FlashStore {
         var dueMs: Long? = null
         var endMs: Long? = null
 
-        // 先识别时间段（A 到 B）：识别成功后不再按单点时间解析
-        val rm = RANGE_RE.find(s)
+        // 先识别时间段（A 到 B / 语音逗号写法 A，B）：识别成功后不再按单点时间解析
+        val rm = RANGE_RE.find(s) ?: COMMA_RANGE_RE.find(s)
         if (rm != null) {
             val a = parseClockToken(rm.groupValues[2])
             val b = parseClockToken(rm.groupValues[3])
             if (a != null && b != null) {
                 var h1 = applyPeriodH(a.first, a.third)
                 var h2 = applyPeriodH(b.first, b.third)
-                if (b.third.isEmpty() && h2 <= h1) {
-                    if (h1 >= 18 && h2 <= 6) h2 += 24   // 晚上10点到2点 → 次日凌晨2点
-                    else h2 += 12                        // 上午11点到4点 → 下午4点
+                if (b.third.isEmpty()) {
+                    // 按「时+分」比较：6:21~6:22 是同一上午的 6:22，不能只比小时（否则变成 18:22）
+                    val min1 = h1 * 60 + a.second
+                    val min2 = h2 * 60 + b.second
+                    if (min2 <= min1) {
+                        if (h1 >= 18 && h2 <= 6) h2 += 24   // 晚上10点到2点 → 次日凌晨2点
+                        else if (h2 < 12) h2 += 12          // 上午11点到4点 → 下午4点
+                    }
                 }
                 val c1 = day.clone() as Calendar
                 c1.set(Calendar.HOUR_OF_DAY, h1); c1.set(Calendar.MINUTE, a.second)
@@ -314,21 +339,15 @@ object FlashStore {
         if (endMs == null) {
             var hh: Int? = null
             var mm = 0
-            val tRe = Regex("""(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})[点时:：]\s*(半|(\d{1,2})分?)?""")
-            val tm = tRe.find(s)
-            if (tm != null) {
-                var h = tm.groupValues[2].toIntOrNull() ?: 0
-                if (tm.groupValues[3] == "半") mm = 30
-                else if (tm.groupValues[4].isNotEmpty()) mm = tm.groupValues[4].toIntOrNull() ?: 0
-                val period = tm.groupValues[1]
-                if (h < 12 && period.isNotEmpty()) {
-                    if (period == "下午" || period == "晚上") h += 12
-                    if (period == "中午") h += 12
-                }
-                if (mm !in 0..59) mm = 0
-                if (h in 0..23) {
-                    hh = h
+            val tm = SINGLE_CLOCK_RE.find(s)
+            val tc = if (tm != null) parseClockToken(tm.value) else null
+            if (tm != null && tc != null) {
+                hh = applyPeriodH(tc.first, tc.third)
+                mm = tc.second
+                if (hh in 0..23) {
                     s = s.removeRange(tm.range)
+                } else {
+                    hh = null
                 }
             }
 
