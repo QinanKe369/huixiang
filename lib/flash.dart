@@ -11,12 +11,14 @@ const String kFlashLearnKey = 'flash_learn_rules'; // 原生侧对应 flutter.fl
 class FlashResult {
   String whereDesc;
   int? createdTaskId;
+  List<int> createdTaskIds;
   int? parentTaskId;
   String subText;
   bool toNote;
   int? createdChunkId;
-  FlashResult(this.whereDesc, {this.createdTaskId, this.parentTaskId,
-      this.subText = '', this.toNote = false, this.createdChunkId});
+  FlashResult(this.whereDesc, {this.createdTaskId, List<int>? createdTaskIds,
+      this.parentTaskId, this.subText = '', this.toNote = false, this.createdChunkId})
+      : createdTaskIds = createdTaskIds ?? const [];
 }
 
 String learnKeywordOf(String raw) {
@@ -135,16 +137,25 @@ Future<FlashResult> placeFlash(String raw) async {
   }
 
   final targetCatId = (bestCat != null && bestCatScore >= 0.12) ? bestCat.id! : 0;
-  final nt = Task(
-    title: cleanTitle, catId: targetCatId, priority: p.priority,
-    dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
-  );
-  final id = await DB.addTask(nt, log: false);
-  final where = '新建任务到「${_catName(cats, targetCatId)}」'
-      '${p.due != null ? '（${p.due!.month}月${p.due!.day}日 ${p.due!.hour.toString().padLeft(2, '0')}:${p.due!.minute.toString().padLeft(2, '0')} 提醒）' : ''}';
+  // 时间段（如「上午11:00到下午4:00睡觉」）自动拆成「开始」「结束」两条提醒；单点时间仍是一条
+  final parts = expandRangeTasks(p);
+  final createdIds = <int>[];
+  for (final it in parts) {
+    final tTitle = it.title.trim().isEmpty ? text : it.title.trim();
+    final nt = Task(
+      title: tTitle, catId: targetCatId, priority: it.priority,
+      dueMs: it.due?.millisecondsSinceEpoch, repeat: it.repeat,
+    );
+    createdIds.add(await DB.addTask(nt, log: false));
+  }
+  final id = createdIds.first;
+  final where = p.isRange
+      ? '新建任务到「${_catName(cats, targetCatId)}」（${p.rangeLabel}，开始与结束各一次提醒）'
+      : '新建任务到「${_catName(cats, targetCatId)}」'
+          '${p.due != null ? '（${p.due!.month}月${p.due!.day}日 ${p.due!.hour.toString().padLeft(2, '0')}:${p.due!.minute.toString().padLeft(2, '0')} 提醒）' : ''}';
   await DB.logHistory('闪念归位', '「$text」→ $where');
   try { await rescheduleAll(); } catch (_) {}
-  return FlashResult(where, createdTaskId: id);
+  return FlashResult(where, createdTaskId: id, createdTaskIds: createdIds);
 }
 
 String _catName(List<Cat> cats, int id) {
@@ -164,6 +175,12 @@ Future<void> undoFlash(FlashResult r) async {
   if (r.toNote && r.createdChunkId != null) {
     await DB.delChunk(r.createdChunkId!);
     await DB.logHistory('撤销闪念归位', '从笔记库撤回闪念');
+  } else if (r.createdTaskIds.isNotEmpty) {
+    for (final id in r.createdTaskIds) {
+      await DB.purgeTask(id);
+    }
+    await DB.logHistory('撤销闪念归位', '删除刚建的任务 ${r.createdTaskIds.map((e) => '#$e').join(' ')}');
+    try { await rescheduleAll(); } catch (_) {}
   } else if (r.createdTaskId != null) {
     await DB.purgeTask(r.createdTaskId!);
     await DB.logHistory('撤销闪念归位', '删除刚建的任务 #${r.createdTaskId}');

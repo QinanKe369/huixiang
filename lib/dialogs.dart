@@ -100,14 +100,18 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
       if (mounted) setState(() => _voiceTag = vTag);
       final newCat = selCat;
       if (aiDrafts.isNotEmpty) {
-        // 保存 AI 拆句草稿（若有语音原声，附到第一条任务上）
+        // 保存 AI 拆句草稿（若有语音原声，附到第一条任务上；时间段自动拆成开始/结束两条）
         for (var i = 0; i < aiDrafts.length; i++) {
           final d = aiDrafts[i];
           final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
-          await DB.addTask(Task(title: p.title, catId: newCat,
-              priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
-              repeat: p.repeat, alertMode: alertMode, leadMin: leadMin,
-              note: (i == 0 && vTag != null) ? vTag : ''));
+          final parts = expandRangeTasks(p);
+          for (var j = 0; j < parts.length; j++) {
+            final it = parts[j];
+            await DB.addTask(Task(title: it.title, catId: newCat,
+                priority: it.priority == 1 ? 1 : it.priority, dueMs: it.due?.millisecondsSinceEpoch,
+                repeat: it.repeat, alertMode: alertMode, leadMin: leadMin,
+                note: (i == 0 && j == 0 && vTag != null) ? vTag : ''));
+          }
         }
       } else {
         final tagMatches = RegExp(r'#([^\s#]+)').allMatches(ctrl.text).map((m) => m.group(1)!).toList();
@@ -121,15 +125,21 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
           return;
         }
         final title = txtTitle.isNotEmpty ? txtTitle : '🎙 语音提醒';
-        final noteText = vTag != null
-            ? (cleanInput.isNotEmpty ? '$vTag\n$cleanInput' : vTag)
-            : '';
-        await DB.addTask(Task(
-          title: title, catId: newCat, priority: p.priority,
-          dueMs: p.due?.millisecondsSinceEpoch, repeat: p.repeat,
-          alertMode: alertMode, leadMin: leadMin, tags: tagMatches,
-          note: noteText,
-        ));
+        // 时间段（如「上午11:00到下午4:00睡觉」）自动拆成「开始」「结束」两条提醒；单点时间仍是一条
+        final parts = expandRangeTasks(p);
+        for (var i = 0; i < parts.length; i++) {
+          final it = parts[i];
+          final tTitle = it.title.trim().isNotEmpty ? it.title.trim() : title;
+          final noteText = (vTag != null && i == 0)
+              ? (cleanInput.isNotEmpty ? '$vTag\n$cleanInput' : vTag)
+              : '';
+          await DB.addTask(Task(
+            title: tTitle, catId: newCat, priority: it.priority,
+            dueMs: it.due?.millisecondsSinceEpoch, repeat: it.repeat,
+            alertMode: alertMode, leadMin: leadMin, tags: tagMatches,
+            note: noteText,
+          ));
+        }
       }
       widget.onChanged(); // 先通知首页刷新（此刻已写库）
       if (!mounted) return;
@@ -154,7 +164,7 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
                 controller: ctrl, autofocus: true, maxLines: 3, minLines: 1,
                 onChanged: (_) => _refreshParse(),
                 decoration: const InputDecoration(
-                    hintText: '一句话记事：明早9点交周报 重要 / 每天7点早课', border: OutlineInputBorder()),
+                    hintText: '一句话记事：明早9点交周报 / 上午11点到下午4点睡觉（时间段自动两次提醒）', border: OutlineInputBorder()),
               )),
               const SizedBox(width: 8),
               CircleAvatar(radius: 22, backgroundColor:
