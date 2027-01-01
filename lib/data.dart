@@ -35,7 +35,8 @@ class Task {
   String note;
   int catId;
   int priority; // 0 低 1 中 2 高
-  int? dueMs; // 到期时间毫秒
+  int? dueMs; // 到期时间毫秒（时间段时 = 开始时间）
+  int? endMs; // 时间段结束时间毫秒（单点提醒为 null）
   String repeat; // none|daily|weekly|monthly
   bool done;
   int? doneAtMs;
@@ -55,7 +56,7 @@ class Task {
   int updatedAtMs; // 最后修改毫秒时间（用于双端同步 LWW）
   Task({
     this.id, required this.title, this.note = '', required this.catId,
-    this.priority = 1, this.dueMs, this.repeat = 'none', this.done = false,
+    this.priority = 1, this.dueMs, this.endMs, this.repeat = 'none', this.done = false,
     this.doneAtMs, this.deletedAtMs, List<SubItem>? subs, this.color = 0,
     this.alertMode = 0, this.taskSound, this.vibProfile = 0,
     this.vibOnMs = -1, this.vibOffMs = -1, this.vibDurSec = -1, this.leadMin = 0,
@@ -66,7 +67,7 @@ class Task {
 
   Map<String, Object?> toMap() => {
         'id': id, 'title': title, 'note': note, 'catId': catId, 'priority': priority,
-        'dueMs': dueMs, 'repeat': repeat, 'done': done ? 1 : 0, 'doneAtMs': doneAtMs,
+        'dueMs': dueMs, 'endMs': endMs, 'repeat': repeat, 'done': done ? 1 : 0, 'doneAtMs': doneAtMs,
         'deletedAtMs': deletedAtMs, 'subs': jsonEncode(subs.map((s) => s.toJson()).toList()),
         'color': color, 'alertMode': alertMode, 'taskSound': taskSound,
         'vibProfile': vibProfile, 'vibOnMs': vibOnMs, 'vibOffMs': vibOffMs,
@@ -77,7 +78,7 @@ class Task {
   static Task fromMap(Map m) => Task(
         id: m['id'] as int?, title: m['title'] as String? ?? '', note: m['note'] as String? ?? '',
         catId: m['catId'] as int? ?? 0, priority: m['priority'] as int? ?? 1,
-        dueMs: m['dueMs'] as int?, repeat: m['repeat'] as String? ?? 'none',
+        dueMs: m['dueMs'] as int?, endMs: m['endMs'] as int?, repeat: m['repeat'] as String? ?? 'none',
         done: (m['done'] as int? ?? 0) == 1, doneAtMs: m['doneAtMs'] as int?,
         deletedAtMs: m['deletedAtMs'] as int?,
         subs: ((jsonDecode(m['subs'] as String? ?? '[]') as List))
@@ -96,6 +97,7 @@ class Task {
         updatedAtMs: m['updatedAtMs'] as int? ?? 0,
       );
   DateTime? get due => dueMs == null ? null : DateTime.fromMillisecondsSinceEpoch(dueMs!);
+  DateTime? get end => endMs == null ? null : DateTime.fromMillisecondsSinceEpoch(endMs!);
 
   // 象限自动判定：手动指定(1~4)优先；未指定时 高优/24h内=重要或紧急 组合
   int effectiveQuadrant() {
@@ -183,12 +185,12 @@ class DB {
       databaseFactory = databaseFactoryFfi;
     }
     final path = await dbFilePath();
-    _db = await openDatabase(path, version: 7,
+    _db = await openDatabase(path, version: 8,
         onCreate: (d, v) async {
       await d.execute('CREATE TABLE cats(id INTEGER PRIMARY KEY AUTOINCREMENT,'
           'name TEXT, ord INTEGER, soundPath TEXT, vibrate INTEGER)');
       await d.execute('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,'
-          'title TEXT, note TEXT, catId INTEGER, priority INTEGER, dueMs INTEGER,'
+          'title TEXT, note TEXT, catId INTEGER, priority INTEGER, dueMs INTEGER, endMs INTEGER,'
           'repeat TEXT, done INTEGER, doneAtMs INTEGER, deletedAtMs INTEGER, subs TEXT,'
           'color INTEGER DEFAULT 0, alertMode INTEGER DEFAULT 0, taskSound TEXT,'
           'vibProfile INTEGER DEFAULT 0, vibOnMs INTEGER DEFAULT -1,'
@@ -242,6 +244,9 @@ class DB {
       }
       if (oldV < 7) {
         await _createV7Tables(d);
+      }
+      if (oldV < 8) {
+        try { await d.execute('ALTER TABLE tasks ADD COLUMN endMs INTEGER'); } catch (_) {}
       }
     });
     return _db!;
@@ -373,13 +378,15 @@ class DB {
         case 'monthly': next = DateTime(d.year, d.month + 1, d.day, d.hour, d.minute); break;
         default: next = d;
       }
+      final endDelta = (t.end != null && t.due != null) ? t.end!.difference(t.due!) : null;
       final nt = Task(
           title: t.title, note: t.note, catId: t.catId, priority: t.priority,
           dueMs: next.millisecondsSinceEpoch, repeat: t.repeat,
+          endMs: endDelta != null ? next.add(endDelta).millisecondsSinceEpoch : null,
           subs: t.subs.map((s) => SubItem(s.text)).toList(), color: t.color,
           tags: List<String>.from(t.tags), quadrant: t.quadrant, alertMode: t.alertMode,
           leadMin: t.leadMin, taskSound: t.taskSound);
-      t.repeat = 'none'; t.dueMs = null;
+      t.repeat = 'none'; t.dueMs = null; t.endMs = null;
       await addTask(nt, log: false);
     }
     await updateTask(t, log: false);

@@ -155,6 +155,7 @@ class FlashAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         val taskId = intent.getIntExtra("taskId", 0)
+        val endReminder = intent.getBooleanExtra("endReminder", false)
         if (taskId <= 0) return
         if (action == FlashStore.ACTION_STOP_FLASH_ALARM) {
             FlashStore.cancelNativeAlarm(context, taskId)
@@ -168,19 +169,35 @@ class FlashAlarmReceiver : BroadcastReceiver() {
                 val now = System.currentTimeMillis()
                 val path = context.getDatabasePath("huixiang.db").absolutePath
                 var title = ""; var dueMs = 0L; var done = 0; var deleted: Long? = null
-                var alertMode = 0; var repeat = "none"; var found = false
+                var alertMode = 0; var repeat = "none"; var found = false; var endMs = 0L
                 try {
                     val db = android.database.sqlite.SQLiteDatabase.openDatabase(path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-                    db.rawQuery("SELECT title, dueMs, done, deletedAtMs, alertMode, repeat FROM tasks WHERE id=?",
-                        arrayOf(taskId.toString())).use { c ->
-                        if (c.moveToFirst()) {
-                            found = true
-                            title = c.getString(0) ?: "闪念提醒"
-                            dueMs = if (c.isNull(1)) 0L else c.getLong(1)
-                            done = c.getInt(2)
-                            deleted = if (c.isNull(3)) null else c.getLong(3)
-                            alertMode = c.getInt(4)
-                            repeat = c.getString(5) ?: "none"
+                    try {
+                        db.rawQuery("SELECT title, dueMs, done, deletedAtMs, alertMode, repeat, endMs FROM tasks WHERE id=?",
+                            arrayOf(taskId.toString())).use { c ->
+                            if (c.moveToFirst()) {
+                                found = true
+                                title = c.getString(0) ?: "闪念提醒"
+                                dueMs = if (c.isNull(1)) 0L else c.getLong(1)
+                                done = c.getInt(2)
+                                deleted = if (c.isNull(3)) null else c.getLong(3)
+                                alertMode = c.getInt(4)
+                                repeat = c.getString(5) ?: "none"
+                                endMs = if (c.isNull(6)) 0L else c.getLong(6)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        db.rawQuery("SELECT title, dueMs, done, deletedAtMs, alertMode, repeat FROM tasks WHERE id=?",
+                            arrayOf(taskId.toString())).use { c ->
+                            if (c.moveToFirst()) {
+                                found = true
+                                title = c.getString(0) ?: "闪念提醒"
+                                dueMs = if (c.isNull(1)) 0L else c.getLong(1)
+                                done = c.getInt(2)
+                                deleted = if (c.isNull(3)) null else c.getLong(3)
+                                alertMode = c.getInt(4)
+                                repeat = c.getString(5) ?: "none"
+                            }
                         }
                     }
                     db.close()
@@ -190,7 +207,16 @@ class FlashAlarmReceiver : BroadcastReceiver() {
                     FlashStore.cancelNativeAlarm(context, taskId)
                     pr.finish(); return@Thread
                 }
-                if (dueMs > now + 60000) {
+                if (endReminder) {
+                    // 时间段任务的「结束提醒」
+                    if (endMs <= 0L) { FlashStore.cancelNativeAlarm(context, taskId); pr.finish(); return@Thread }
+                    if (endMs > now + 60000) {
+                        FlashStore.scheduleEndAlarm(context, taskId, endMs)
+                        context.getSharedPreferences("hx_native", Context.MODE_PRIVATE).edit()
+                            .putLong("alarm_end_ms_$taskId", endMs).apply()
+                        pr.finish(); return@Thread
+                    }
+                } else if (dueMs > now + 60000) {
                     // 任务时间被改晚，旧闹钟不提前响，改到新时刻
                     FlashStore.scheduleNativeAlarm(context, taskId, dueMs, 0)
                     context.getSharedPreferences("hx_native", Context.MODE_PRIVATE).edit()
@@ -212,21 +238,40 @@ class FlashAlarmReceiver : BroadcastReceiver() {
                 val iconRes = context.resources.getIdentifier("ic_launcher", "mipmap", context.packageName)
                     .let { if (it != 0) it else android.R.drawable.ic_dialog_info }
 
+                val isRange = endMs > 0L && dueMs > 0L && endMs > dueMs
+                val rangeStr = if (isRange) cnClock(dueMs) + "–" + cnClock(endMs) else ""
+                val round = intent.getIntExtra("round", 0)
+                val notifTitle: String
+                val notifText: String
+                if (endReminder) {
+                    notifTitle = "结束啦 · $title"
+                    notifText = "时间段 $rangeStr 已结束（点我打开回响）"
+                } else if (round > 0) {
+                    notifTitle = "还没处理 · $title"
+                    notifText = "第 $round 次补提醒（点我打开回响）"
+                } else if (isRange) {
+                    notifTitle = "开始啦 · $title"
+                    notifText = "时间段 $rangeStr 开始，到点还会再提醒一次结束（点我打开回响）"
+                } else {
+                    notifTitle = "该做啦 · $title"
+                    notifText = "来自闪念速记（点我打开回响）"
+                }
+
                 val launchIntent = Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val contentPi = PendingIntent.getActivity(context, taskId, launchIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+                val stopReq = if (endReminder) 3000000 + FlashStore.END_ALARM_OFFSET + taskId else 3000000 + taskId
                 val stopIntent = Intent(context, FlashAlarmReceiver::class.java)
                     .setAction(FlashStore.ACTION_STOP_FLASH_ALARM).putExtra("taskId", taskId)
-                val stopPi = PendingIntent.getBroadcast(context, 3000000 + taskId, stopIntent,
+                val stopPi = PendingIntent.getBroadcast(context, stopReq, stopIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
 
-                val round = intent.getIntExtra("round", 0)
                 val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, chId)
                     else @Suppress("DEPRECATION") Notification.Builder(context)
                 builder.setSmallIcon(iconRes)
-                    .setContentTitle(if (round > 0) "还没处理 · $title" else "该做啦 · $title")
-                    .setContentText(if (round > 0) "第 $round 次补提醒（点我打开回响）" else "来自闪念速记（点我打开回响）")
+                    .setContentTitle(notifTitle)
+                    .setContentText(notifText)
                     .setContentIntent(contentPi)
                     .setAutoCancel(true)
                     .setCategory(Notification.CATEGORY_ALARM)
@@ -234,13 +279,18 @@ class FlashAlarmReceiver : BroadcastReceiver() {
                     .setTimeoutAfter((if (durSec > 0) durSec + 2 else 15) * 1000L)
                 @Suppress("DEPRECATION")
                 builder.addAction(0, "停止本次", stopPi)
-                nm.notify(91000000 + taskId, builder.build())
+                val notifId = if (endReminder) 91000000 + FlashStore.END_NOTIF_OFFSET + taskId else 91000000 + taskId
+                nm.notify(notifId, builder.build())
 
-                // 未处理补提醒（单 PI 链，停止本次即可全部停掉）
-                val gapMin = safeGetInt(fp, "flutter.vibGapMin", 2)
-                val maxExtra = safeGetInt(fp, "flutter.vibMaxExtra", 2)
-                if (gapMin > 0 && maxExtra > 0 && round < minOf(maxExtra, 5)) {
-                    FlashStore.scheduleNativeAlarm(context, taskId, now + gapMin * 60000L, round + 1)
+                // 结束提醒：只响这一次，不再补提醒、不再排重复
+                if (endReminder) { pr.finish(); return@Thread }
+                // 未处理补提醒（单 PI 链，停止本次即可全部停掉）；时间段任务只提醒开始与结束两次，不叠补提醒
+                if (!isRange) {
+                    val gapMin = safeGetInt(fp, "flutter.vibGapMin", 2)
+                    val maxExtra = safeGetInt(fp, "flutter.vibMaxExtra", 2)
+                    if (gapMin > 0 && maxExtra > 0 && round < minOf(maxExtra, 5)) {
+                        FlashStore.scheduleNativeAlarm(context, taskId, now + gapMin * 60000L, round + 1)
+                    }
                 }
                 // 重复任务：安排下一次原生闹钟（独立 requestCode 不覆盖补提醒）
                 if (round == 0 && repeat != "none") {
@@ -269,20 +319,32 @@ class FlashBootReceiver : BroadcastReceiver() {
                 try {
                     val now = System.currentTimeMillis()
                     val path = context.getDatabasePath("huixiang.db").absolutePath
-                    val dueList = ArrayList<Pair<Int, Long>>()
+                    val dueList = ArrayList<Triple<Int, Long, Long?>>()
                     val db = android.database.sqlite.SQLiteDatabase.openDatabase(path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-                    db.rawQuery("SELECT id, dueMs FROM tasks WHERE dueMs IS NOT NULL AND done=0 AND deletedAtMs IS NULL", null).use { c ->
-                        while (c.moveToNext()) dueList.add(Pair(c.getInt(0), c.getLong(1)))
+                    try {
+                        db.rawQuery("SELECT id, dueMs, endMs FROM tasks WHERE dueMs IS NOT NULL AND done=0 AND deletedAtMs IS NULL", null).use { c ->
+                            while (c.moveToNext()) dueList.add(Triple(c.getInt(0), c.getLong(1), if (c.isNull(2)) null else c.getLong(2)))
+                        }
+                    } catch (_: Exception) {
+                        db.rawQuery("SELECT id, dueMs FROM tasks WHERE dueMs IS NOT NULL AND done=0 AND deletedAtMs IS NULL", null).use { c ->
+                            while (c.moveToNext()) dueList.add(Triple(c.getInt(0), c.getLong(1), null))
+                        }
                     }
                     db.close()
                     val set = context.getSharedPreferences("hx_native", Context.MODE_PRIVATE)
                         .getStringSet("alarm_ids", emptySet()) ?: emptySet()
                     val ids = HashSet(set)
-                    for ((id, due) in dueList) {
-                        if (ids.contains(id.toString()) && due > now) {
+                    for ((id, due, end) in dueList) {
+                        if (!ids.contains(id.toString())) continue
+                        if (due > now) {
                             FlashStore.scheduleNativeAlarm(context, id, due, 0)
                             context.getSharedPreferences("hx_native", Context.MODE_PRIVATE).edit()
                                 .putLong("alarm_ms_$id", due).apply()
+                        }
+                        if (end != null && end > now) {
+                            FlashStore.scheduleEndAlarm(context, id, end)
+                            context.getSharedPreferences("hx_native", Context.MODE_PRIVATE).edit()
+                                .putLong("alarm_end_ms_$id", end).apply()
                         }
                     }
                 } catch (_: Exception) {}
@@ -298,4 +360,17 @@ class FlashBootReceiver : BroadcastReceiver() {
             }
         }.start()
     }
+}
+
+// 中文时段钟点（如 上午11:00 / 下午4:00），用于时间段提醒文案
+private fun cnClock(ms: Long): String {
+    val c = java.util.Calendar.getInstance()
+    c.timeInMillis = ms
+    val h = c.get(java.util.Calendar.HOUR_OF_DAY)
+    val m = c.get(java.util.Calendar.MINUTE)
+    val period = when {
+        h < 6 -> "凌晨"; h < 9 -> "早上"; h < 12 -> "上午"; h == 12 -> "中午"; h < 18 -> "下午"; else -> "晚上"
+    }
+    val h12 = if (h % 12 == 0) 12 else h % 12
+    return period + h12 + ":" + (if (m < 10) "0$m" else "$m")
 }

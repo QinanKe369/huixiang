@@ -61,6 +61,25 @@ class Util {
         ? '今天' : '${d.month}/${d.day}';
     return '$label ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
   }
+  /// 中文时段钟点，如「上午11:00」「下午4:00」
+  static String fmtCnClock(DateTime d) {
+    final h = d.hour;
+    final period = h < 6 ? '凌晨' : (h < 9 ? '早上' : (h < 12 ? '上午' : (h == 12 ? '中午' : (h < 18 ? '下午' : '晚上'))));
+    final h12 = h % 12 == 0 ? 12 : h % 12;
+    return '$period$h12:${d.minute.toString().padLeft(2, '0')}';
+  }
+  /// 任务时间显示：有结束时间（时间段）时显示「今天 上午11:00–下午4:00」，否则同 fmtDue
+  static String fmtDueRange(DateTime? start, DateTime? end) {
+    if (start == null) return '';
+    if (end == null || !end.isAfter(start)) return fmtDue(start);
+    final n = DateTime.now();
+    final label = start.year == n.year && start.month == n.month && start.day == n.day
+        ? '今天' : '${start.month}/${start.day}';
+    if (start.year == end.year && start.month == end.month && start.day == end.day) {
+      return '$label ${fmtCnClock(start)}–${fmtCnClock(end)}';
+    }
+    return '$label ${fmtCnClock(start)} – ${end.month}/${end.day} ${fmtCnClock(end)}';
+  }
   static String fmtMs(int ms) {
     final d = DateTime.fromMillisecondsSinceEpoch(ms);
     return '${d.month}/${d.day} ${d.hour}:${d.minute}';

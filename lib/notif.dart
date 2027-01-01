@@ -316,34 +316,58 @@ String _taskNotifBody(Task t) {
   return t.title;
 }
 
+// 中文时段钟点（如 上午11:00 / 下午4:00），用于时间段提醒文案
+String _cnClock(DateTime d) {
+  final h = d.hour;
+  final period = h < 6 ? '凌晨' : (h < 9 ? '早上' : (h < 12 ? '上午' : (h == 12 ? '中午' : (h < 18 ? '下午' : '晚上'))));
+  final h12 = h % 12 == 0 ? 12 : h % 12;
+  return '$period$h12:${d.minute.toString().padLeft(2, '0')}';
+}
+
 Future<String> scheduleTask(Task t, {String? body}) async {
   if (t.due == null || t.done || t.deletedAtMs != null) return '跳过(无时间/已完成)';
-  if (!t.due!.isAfter(DateTime.now())) return '跳过(时间已过)';
-  final spec = await resolveVibSpec(t);
-  final mainRes = await _scheduleOne(
-    id: t.id ?? 0, when: t.due!, title: '该做啦 · ${t.title}',
-    body: body ?? _taskNotifBody(t), t: t, payload: 'task:${t.id ?? 0}',
-  );
-  // 提前提醒（不弹全屏，轻震）
-  if (t.leadMin > 0) {
-    final leadTime = t.due!.subtract(Duration(minutes: t.leadMin));
-    await _scheduleOne(
-      id: 50000000 + (t.id ?? 0), when: leadTime,
-      title: '提前提醒 · ${t.title}', body: '距离「${t.title}」还有 ${t.leadMin} 分钟',
-      t: t, payload: 'task:${t.id ?? 0}', fullScreen: false, gentle: true,
+  final isRange = t.end != null && t.end!.isAfter(t.due!);
+  final rangeText = isRange ? '${_cnClock(t.due!)}–${_cnClock(t.end!)}' : '';
+  var mainRes = '跳过(时间已过)';
+  if (t.due!.isAfter(DateTime.now())) {
+    final spec = await resolveVibSpec(t);
+    mainRes = await _scheduleOne(
+      id: t.id ?? 0, when: t.due!,
+      title: isRange ? '开始啦 · ${t.title}' : '该做啦 · ${t.title}',
+      body: isRange
+          ? '时间段 $rangeText${t.end!.month}/${t.end!.day} ${_cnClock(t.end!)} 结束时会再提醒一次（点我打开回响）'
+          : (body ?? _taskNotifBody(t)),
+      t: t, payload: 'task:${t.id ?? 0}',
     );
-  }
-  // 未处理补提醒：每隔 gapMin 分钟再提醒一轮，最多 repeatMax 次
-  if (spec.gapMin > 0 && spec.repeatMax > 0) {
-    final n = spec.repeatMax.clamp(0, 5);
-    for (var k = 1; k <= n; k++) {
-      final at = t.due!.add(Duration(minutes: spec.gapMin * k));
+    // 提前提醒（不弹全屏，轻震）
+    if (t.leadMin > 0) {
+      final leadTime = t.due!.subtract(Duration(minutes: t.leadMin));
       await _scheduleOne(
-        id: 90000000 + (t.id ?? 0) * 10 + k, when: at,
-        title: '还没处理 · ${t.title}', body: '第 $k 次补提醒｜${body ?? t.title}',
-        t: t, payload: 'task:${t.id ?? 0}',
+        id: 50000000 + (t.id ?? 0), when: leadTime,
+        title: '提前提醒 · ${t.title}', body: '距离「${t.title}」还有 ${t.leadMin} 分钟',
+        t: t, payload: 'task:${t.id ?? 0}', fullScreen: false, gentle: true,
       );
     }
+    // 未处理补提醒：每隔 gapMin 分钟再提醒一轮，最多 repeatMax 次（时间段任务只在开始/结束各提醒一次，不叠加补提醒）
+    if (!isRange && spec.gapMin > 0 && spec.repeatMax > 0) {
+      final n = spec.repeatMax.clamp(0, 5);
+      for (var k = 1; k <= n; k++) {
+        final at = t.due!.add(Duration(minutes: spec.gapMin * k));
+        await _scheduleOne(
+          id: 90000000 + (t.id ?? 0) * 10 + k, when: at,
+          title: '还没处理 · ${t.title}', body: '第 $k 次补提醒｜${body ?? t.title}',
+          t: t, payload: 'task:${t.id ?? 0}',
+        );
+      }
+    }
+  }
+  // 时间段任务：结束时间到点再提醒一次（同一个任务、同一条卡片，不新建任务）
+  if (isRange && t.end!.isAfter(DateTime.now())) {
+    await _scheduleOne(
+      id: 55000000 + (t.id ?? 0), when: t.end!,
+      title: '结束啦 · ${t.title}', body: '时间段 $rangeText 已到结束时间（点我打开回响）',
+      t: t, payload: 'task:${t.id ?? 0}', gentle: false,
+    );
   }
   return mainRes;
 }
@@ -354,6 +378,7 @@ Future<void> cancelTaskNotifications(int taskId) async {
     await cancelNativeAlarm(taskId); // 同步取消原生侧边速记排的闹钟
     await plugin.cancel(taskId);
     await plugin.cancel(50000000 + taskId);
+    await plugin.cancel(55000000 + taskId);
     await plugin.cancel(70000000 + taskId);
     for (var k = 1; k <= 5; k++) { await plugin.cancel(90000000 + taskId * 10 + k); }
   } catch (_) {}
@@ -391,7 +416,8 @@ Future<void> rescheduleAll() async {
   for (final t in tasks) {
     if (nativeIds.contains(t.id)) continue;
     if (t.due == null || t.done || t.deletedAtMs != null) continue;
-    if (t.due!.isBefore(DateTime.now())) continue;
+    final endFuture = t.end != null && t.end!.isAfter(DateTime.now());
+    if (t.due!.isBefore(DateTime.now()) && !endFuture) continue;
     Cat? cat;
     for (final c in cats) { if (c.id == t.catId) cat = c; }
     String body;

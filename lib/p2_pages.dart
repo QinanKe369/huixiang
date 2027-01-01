@@ -130,7 +130,7 @@ class _TaskSearchPageState extends State<TaskSearchPage> {
                   decoration: t.done ? TextDecoration.lineThrough : null)),
               subtitle: Text([
                 catName(t.catId),
-                if (t.due != null) Util.fmtDue(t.due),
+                if (t.due != null) Util.fmtDueRange(t.due, t.end),
                 if (t.tags.isNotEmpty) t.tags.map((e) => '#$e').join(' '),
               ].join(' · '), style: const TextStyle(fontSize: 12)),
               onTap: () => openDetail(context, t, () { widget.onChanged(); _load(); }),
@@ -681,7 +681,7 @@ class _WeeklyReviewPageState extends State<WeeklyReviewPage> {
             await DB.toggleDone(t); await rescheduleAll(); widget.onChanged(); _load();
           }),
           title: Text(t.title, style: const TextStyle(fontSize: 13)),
-          subtitle: Text('截止：${Util.fmtDue(t.due)}', style: const TextStyle(fontSize: 11)),
+          subtitle: Text('截止：${Util.fmtDueRange(t.due, t.end)}', style: const TextStyle(fontSize: 11)),
           trailing: TextButton(onPressed: () => _postpone([t], 7), child: const Text('下周再说', style: TextStyle(fontSize: 11))),
           onTap: () => openDetail(context, t, () { widget.onChanged(); _load(); }),
         ),

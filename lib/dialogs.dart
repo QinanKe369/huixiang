@@ -100,18 +100,15 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
       if (mounted) setState(() => _voiceTag = vTag);
       final newCat = selCat;
       if (aiDrafts.isNotEmpty) {
-        // 保存 AI 拆句草稿（若有语音原声，附到第一条任务上；时间段自动拆成开始/结束两条）
+        // 保存 AI 拆句草稿（若有语音原声，附到第一条任务上；时间段仍是一条任务、首尾各提醒一次）
         for (var i = 0; i < aiDrafts.length; i++) {
           final d = aiDrafts[i];
           final p = parseQuick('${d['title']} ${d['dueHint']} ${d['priority']}');
-          final parts = expandRangeTasks(p);
-          for (var j = 0; j < parts.length; j++) {
-            final it = parts[j];
-            await DB.addTask(Task(title: it.title, catId: newCat,
-                priority: it.priority == 1 ? 1 : it.priority, dueMs: it.due?.millisecondsSinceEpoch,
-                repeat: it.repeat, alertMode: alertMode, leadMin: leadMin,
-                note: (i == 0 && j == 0 && vTag != null) ? vTag : ''));
-          }
+          await DB.addTask(Task(title: p.title, catId: newCat,
+              priority: p.priority == 1 ? 1 : p.priority, dueMs: p.due?.millisecondsSinceEpoch,
+              endMs: p.isRange ? p.dueEnd!.millisecondsSinceEpoch : null,
+              repeat: p.repeat, alertMode: alertMode, leadMin: leadMin,
+              note: (i == 0 && vTag != null) ? vTag : ''));
         }
       } else {
         final tagMatches = RegExp(r'#([^\s#]+)').allMatches(ctrl.text).map((m) => m.group(1)!).toList();
@@ -125,21 +122,18 @@ class _QuickAddSheetState extends State<_QuickAddSheet> {
           return;
         }
         final title = txtTitle.isNotEmpty ? txtTitle : '🎙 语音提醒';
-        // 时间段（如「上午11:00到下午4:00睡觉」）自动拆成「开始」「结束」两条提醒；单点时间仍是一条
-        final parts = expandRangeTasks(p);
-        for (var i = 0; i < parts.length; i++) {
-          final it = parts[i];
-          final tTitle = it.title.trim().isNotEmpty ? it.title.trim() : title;
-          final noteText = (vTag != null && i == 0)
-              ? (cleanInput.isNotEmpty ? '$vTag\n$cleanInput' : vTag)
-              : '';
-          await DB.addTask(Task(
-            title: tTitle, catId: newCat, priority: it.priority,
-            dueMs: it.due?.millisecondsSinceEpoch, repeat: it.repeat,
-            alertMode: alertMode, leadMin: leadMin, tags: tagMatches,
-            note: noteText,
-          ));
-        }
+        // 时间段（如「上午11:00到下午4:00睡觉」）只存一条任务：dueMs=开始、endMs=结束，到开始/结束各提醒一次；单点时间 endMs 为空
+        final noteText = vTag != null
+            ? (cleanInput.isNotEmpty ? '$vTag\n$cleanInput' : vTag)
+            : '';
+        await DB.addTask(Task(
+          title: title, catId: newCat, priority: p.priority,
+          dueMs: p.due?.millisecondsSinceEpoch,
+          endMs: p.isRange ? p.dueEnd!.millisecondsSinceEpoch : null,
+          repeat: p.repeat,
+          alertMode: alertMode, leadMin: leadMin, tags: tagMatches,
+          note: noteText,
+        ));
       }
       widget.onChanged(); // 先通知首页刷新（此刻已写库）
       if (!mounted) return;
@@ -320,8 +314,17 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
     final time = await showTimePicker(context: context,
         initialTime: TimeOfDay.fromDateTime(t.due ?? DateTime.now()));
     final tt = time ?? const TimeOfDay(hour: 9, minute: 0);
-    setState(() => t.dueMs = DateTime(date.year, date.month, date.day, tt.hour, tt.minute)
-        .millisecondsSinceEpoch);
+    final oldDue = t.due; final oldEnd = t.end;
+    final newDue = DateTime(date.year, date.month, date.day, tt.hour, tt.minute);
+    setState(() {
+      t.dueMs = newDue.millisecondsSinceEpoch;
+      // 时间段任务改时间时保持原来的时长
+      if (oldEnd != null && oldDue != null && oldEnd.isAfter(oldDue)) {
+        t.endMs = newDue.add(oldEnd.difference(oldDue)).millisecondsSinceEpoch;
+      } else {
+        t.endMs = null;
+      }
+    });
   }
   Future<void> _bindEcho() async {
     final q = await Util.askText(context, '输入问题或关键词，从笔记库找这段话');
@@ -461,9 +464,9 @@ class _TaskDetailSheetState extends State<_TaskDetailSheet> {
             Row(children: [
               Icon(Icons.schedule, size: 18, color: Util.purple(context)),
               TextButton(onPressed: _pickDue, child: Text(
-                  t.due == null ? '设置提醒时间' : '提醒：${Util.fmtDue(t.due)}')),
+                  t.due == null ? '设置提醒时间' : '提醒：${Util.fmtDueRange(t.due, t.end)}')),
               if (t.due != null) IconButton(icon: const Icon(Icons.clear, size: 16),
-                  onPressed: () => setState(() => t.dueMs = null)),
+                  onPressed: () => setState(() { t.dueMs = null; t.endMs = null; })),
             ]),
             // 提醒方式（任务级）
             const SizedBox(height: 4),

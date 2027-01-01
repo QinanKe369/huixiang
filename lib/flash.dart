@@ -137,20 +137,18 @@ Future<FlashResult> placeFlash(String raw) async {
   }
 
   final targetCatId = (bestCat != null && bestCatScore >= 0.12) ? bestCat.id! : 0;
-  // 时间段（如「上午11:00到下午4:00睡觉」）自动拆成「开始」「结束」两条提醒；单点时间仍是一条
-  final parts = expandRangeTasks(p);
-  final createdIds = <int>[];
-  for (final it in parts) {
-    final tTitle = it.title.trim().isEmpty ? text : it.title.trim();
-    final nt = Task(
-      title: tTitle, catId: targetCatId, priority: it.priority,
-      dueMs: it.due?.millisecondsSinceEpoch, repeat: it.repeat,
-    );
-    createdIds.add(await DB.addTask(nt, log: false));
-  }
-  final id = createdIds.first;
+  // 时间段（如「上午11:00到下午4:00睡觉」）只建一条任务：dueMs=开始、endMs=结束（开始/结束各提醒一次）；单点时间仍是一条
+  final tTitle = p.title.trim().isEmpty ? text : p.title.trim();
+  final nt = Task(
+    title: tTitle, catId: targetCatId, priority: p.priority,
+    dueMs: p.due?.millisecondsSinceEpoch,
+    endMs: p.isRange ? p.dueEnd!.millisecondsSinceEpoch : null,
+    repeat: p.repeat,
+  );
+  final id = await DB.addTask(nt, log: false);
+  final createdIds = <int>[id];
   final where = p.isRange
-      ? '新建任务到「${_catName(cats, targetCatId)}」（${p.rangeLabel}，开始与结束各一次提醒）'
+      ? '新建任务到「${_catName(cats, targetCatId)}」（${p.rangeLabel}，开始与结束各提醒一次）'
       : '新建任务到「${_catName(cats, targetCatId)}」'
           '${p.due != null ? '（${p.due!.month}月${p.due!.day}日 ${p.due!.hour.toString().padLeft(2, '0')}:${p.due!.minute.toString().padLeft(2, '0')} 提醒）' : ''}';
   await DB.logHistory('闪念归位', '「$text」→ $where');

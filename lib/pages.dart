@@ -247,7 +247,7 @@ class _TodayPageState extends State<TodayPage> {
             t.priority == 2 ? Util.red(context) : Util.ink(context))),
         subtitle: Row(children: [
           Expanded(child: Text(
-            '${Util.fmtDue(t.due)} · $catNameStr'
+            '${Util.fmtDueRange(t.due, t.end)} · $catNameStr'
             '${t.subs.isNotEmpty ? ' · 子任务 ${t.subs.where((s) => s.done).length}/${t.subs.length}' : ''}'
             '${t.tags.isNotEmpty ? '\n${t.tags.map((e) => '#$e').join(' ')}' : ''}',
             maxLines: 3,
@@ -757,7 +757,7 @@ class _ListsPageState extends State<ListsPage> {
                         color: t.done ? Util.ink2(context) : Util.ink(context),
                         decoration: t.done ? TextDecoration.lineThrough : null)),
                     subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                      Text('${t.catId == 0 ? '未分类' : catLabel(t.catId)} · ${t.due == null ? '无时间' : Util.fmtDue(t.due)}',
+                      Text('${t.catId == 0 ? '未分类' : catLabel(t.catId)} · ${t.due == null ? '无时间' : Util.fmtDueRange(t.due, t.end)}',
                           style: const TextStyle(fontSize: 12)),
                       if (t.tags.isNotEmpty) Text(t.tags.map((e) => '#$e').join('  '),
                           style: TextStyle(fontSize: 11, color: Util.purple(context))),

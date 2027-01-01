@@ -27,6 +27,9 @@ object FlashStore {
     private const val DB_NAME = "huixiang.db"
     const val ACTION_FLASH_ALARM = "com.huixiang.huixiang.FLASH_ALARM"
     const val ACTION_STOP_FLASH_ALARM = "com.huixiang.huixiang.STOP_FLASH_ALARM"
+    // 时间段任务「结束提醒」的 PendingIntent requestCode / 通知 id 偏移（主提醒用 taskId / 91000000+taskId）
+    const val END_ALARM_OFFSET = 4000000
+    const val END_NOTIF_OFFSET = 4000000
 
     const val COLOR_CAT = 1
     const val COLOR_REMIND = 2
@@ -958,12 +961,29 @@ object FlashStore {
                             "catName" to (if (catId == 0) "未分类" else (catNames[catId] ?: "未分类")),
                             "color" to c.getInt(3),
                             "dueMs" to c.getLong(4),
+                            "endMs" to 0L,
                             "priority" to c.getInt(5),
                             "subInfo" to (if (subTotal > 0) "子项 $subDone/$subTotal" else "")
                         )
                         list.add(hm)
                     }
                 }
+                // 时间段任务补上结束时间（老库没有 endMs 列时跳过，不影响原逻辑）
+                try {
+                    var hasEnd = false
+                    db.rawQuery("SELECT endMs FROM tasks LIMIT 1", null).use { hasEnd = true }
+                    if (hasEnd) {
+                        val endMap = HashMap<Int, Long>()
+                        db.rawQuery("SELECT id, endMs FROM tasks WHERE endMs IS NOT NULL", null).use { c ->
+                            while (c.moveToNext()) endMap[c.getInt(0)] = c.getLong(1)
+                        }
+                        for (h in list) {
+                            val id = h["id"] as? Int
+                            val e = if (id != null) endMap[id] else null
+                            if (e != null && e > 0L) h["endMs"] = e
+                        }
+                    }
+                } catch (_: Exception) {}
             } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
         }
         return list
@@ -1078,7 +1098,34 @@ object FlashStore {
         val p = pref(context)
         val set = p.getStringSet("alarm_ids", emptySet()) ?: emptySet()
         val n = HashSet(set); n.remove(taskId.toString())
-        p.edit().putStringSet("alarm_ids", n).remove("alarm_ms_$taskId").apply()
+        p.edit().putStringSet("alarm_ids", n).remove("alarm_ms_$taskId").remove("alarm_end_ms_$taskId").apply()
+    }
+
+    private fun endAlarmPI(context: Context, taskId: Int): PendingIntent {
+        val intent = Intent(context, FlashAlarmReceiver::class.java)
+            .setAction(ACTION_FLASH_ALARM)
+            .putExtra("taskId", taskId)
+            .putExtra("round", 0)
+            .putExtra("endReminder", true)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        return PendingIntent.getBroadcast(context, END_ALARM_OFFSET + taskId, intent, flags)
+    }
+
+    fun scheduleEndAlarm(context: Context, taskId: Int, triggerMs: Long) {
+        try {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            doSetExact(context, am, triggerMs, endAlarmPI(context, taskId))
+        } catch (_: Exception) {}
+    }
+
+    fun cancelEndAlarmOnly(context: Context, taskId: Int) {
+        try {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val base = Intent(context, FlashAlarmReceiver::class.java).setAction(ACTION_FLASH_ALARM)
+            am.cancel(PendingIntent.getBroadcast(context, END_ALARM_OFFSET + taskId, base,
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)))
+        } catch (_: Exception) {}
     }
 
     private fun doSetExact(context: Context, am: AlarmManager, atMs: Long, pi: PendingIntent) {
@@ -1120,6 +1167,8 @@ object FlashStore {
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)))
             am.cancel(PendingIntent.getBroadcast(context, 2000000 + taskId, base, PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)))
+            am.cancel(PendingIntent.getBroadcast(context, END_ALARM_OFFSET + taskId, base, PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)))
         } catch (_: Exception) {}
     }
 
@@ -1129,6 +1178,7 @@ object FlashStore {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(91000000 + taskId)
+            nm.cancel(91000000 + END_NOTIF_OFFSET + taskId)
         } catch (_: Exception) {}
     }
 
@@ -1144,28 +1194,36 @@ object FlashStore {
             val due = (m["dueMs"] as? Number)?.toLong() ?: continue
             inputMap[id] = due
         }
-        val validDb = HashMap<Int, Long>()
+        val validDb = HashMap<Int, Pair<Long, Long?>>()
         val db = openDb(context)
         if (db != null) {
             try {
-                db.rawQuery("SELECT id, dueMs FROM tasks WHERE dueMs IS NOT NULL AND done=0 AND deletedAtMs IS NULL", null).use { c ->
-                    while (c.moveToNext()) validDb[c.getInt(0)] = c.getLong(1)
+                db.rawQuery("SELECT id, dueMs, endMs FROM tasks WHERE dueMs IS NOT NULL AND done=0 AND deletedAtMs IS NULL", null).use { c ->
+                    while (c.moveToNext()) validDb[c.getInt(0)] = Pair(c.getLong(1), if (c.isNull(2)) null else c.getLong(2))
                 }
-            } catch (_: Exception) {} finally { try { db.close() } catch (_: Exception) {} }
+            } catch (_: Exception) {
+                try {
+                    db.rawQuery("SELECT id, dueMs FROM tasks WHERE dueMs IS NOT NULL AND done=0 AND deletedAtMs IS NULL", null).use { c ->
+                        while (c.moveToNext()) validDb[c.getInt(0)] = Pair(c.getLong(1), null)
+                    }
+                } catch (_: Exception) {}
+            } finally { try { db.close() } catch (_: Exception) {} }
         }
         for (s in ArrayList(managed)) {
             val id = s.toIntOrNull()
             if (id == null) { managed.remove(s); continue }
-            val dbDue = validDb[id]
-            if (dbDue == null) {
+            val dbRow = validDb[id]
+            if (dbRow == null) {
                 cancelNativeAlarmOnly(context, id)
                 try {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.cancel(91000000 + id)
+                    nm.cancel(91000000 + END_NOTIF_OFFSET + id)
                 } catch (_: Exception) {}
                 managed.remove(s)
-                p.edit().remove("alarm_ms_$id").apply()
+                p.edit().remove("alarm_ms_$id").remove("alarm_end_ms_$id").apply()
             } else {
+                val dbDue = dbRow.first
                 val target = inputMap[id] ?: dbDue
                 if (target > now + 30000) {
                     val stored = p.getLong("alarm_ms_$id", -1L)
@@ -1173,6 +1231,18 @@ object FlashStore {
                         scheduleNativeAlarm(context, id, target, 0)
                         p.edit().putLong("alarm_ms_$id", target).apply()
                     }
+                }
+                // 时间段任务的「结束提醒」：同一条任务、同一个 taskId，到结束时间再响一次
+                val endMs = dbRow.second
+                val storedEnd = p.getLong("alarm_end_ms_$id", -1L)
+                if (endMs != null && endMs > now + 30000) {
+                    if (storedEnd != endMs) {
+                        scheduleEndAlarm(context, id, endMs)
+                        p.edit().putLong("alarm_end_ms_$id", endMs).apply()
+                    }
+                } else if (storedEnd != -1L) {
+                    cancelEndAlarmOnly(context, id)
+                    p.edit().remove("alarm_end_ms_$id").apply()
                 }
             }
         }
