@@ -1,5 +1,6 @@
 // alert_page.dart —— 全屏强提醒页（仅解锁使用手机时弹；锁屏不弹、不显示内容）
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:audioplayers/audioplayers.dart';
 import 'data.dart';
 import 'util.dart';
@@ -99,17 +100,35 @@ class _StrongAlertPageState extends State<StrongAlertPage> {
     setState(() => busy = true);
     await stopForegroundAlert();
     try {
-      if (kind == 'done') {
+      Task? fresh;
+      try {
         final tasks = await DB.tasks();
-        final fresh = tasks.where((x) => x.id == widget.task.id).firstOrNull;
-        if (fresh != null && !fresh.done) await DB.toggleDone(fresh);
-        await cancelTaskNotifications(widget.task.id!); // 完成：取消所有后续补提醒
+        fresh = tasks.where((x) => x.id == widget.task.id).firstOrNull;
+      } catch (_) {}
+      // 时间段任务「进行中」（还没到结束时间）→ 此刻是开始提醒
+      final rangeStart = fresh != null && isRangeStartPending(fresh);
+      if (kind == 'done') {
+        if (rangeStart) {
+          // 开始提醒上点「完成」：只确认开始，不划掉任务，任务留在待办，结束提醒保留
+          await ackRangeStart(fresh);
+        } else {
+          if (fresh != null && !fresh.done) await DB.toggleDone(fresh);
+          await cancelTaskNotifications(widget.task.id!); // 整条完成：取消所有后续提醒
+        }
       } else if (kind == 'snooze') {
-        await cancelTaskNotifications(widget.task.id!);
-        await snoozeTask10Min(widget.task); // 10 分钟后重新提醒
+        if (rangeStart) {
+          await ackRangeStart(fresh); // 只停开始这一次，结束提醒保留
+          await snoozeTask10Min(fresh); // 10 分钟后把开始再响一次
+        } else {
+          await cancelTaskNotifications(widget.task.id!);
+          await snoozeTask10Min(widget.task);
+        }
       } else {
-        // 知道了：只停本次震动/音乐，后续若排了补提醒仍按设定执行
+        // 知道了：只停本次震动/音乐，后续补提醒/结束提醒按设定照常执行
         try { await plugin.cancel(widget.task.id ?? 0); } catch (_) {}
+        if (rangeStart) {
+          try { await const MethodChannel('hx/alert').invokeMethod('ackNativeStart', {'id': widget.task.id}); } catch (_) {}
+        }
       }
     } catch (_) {}
     if (mounted) Navigator.of(context).pop(kind);
@@ -120,6 +139,9 @@ class _StrongAlertPageState extends State<StrongAlertPage> {
   Widget build(BuildContext context) {
     final t = widget.task;
     final s = spec ?? const VibSpec('强提醒', 1000, 500, 60, 2, 2);
+    // 时间段任务：未到结束时间 = 开始提醒；已到结束时间 = 结束提醒
+    final rangeStart = t.isRange && DateTime.now().isBefore(t.end!);
+    final rangeEnd = t.isRange && !DateTime.now().isBefore(t.end!);
     return PopScope(
       onPopInvoked: (didPop) { if (didPop) stopForegroundAlert(); },
       child: Scaffold(
@@ -131,7 +153,8 @@ class _StrongAlertPageState extends State<StrongAlertPage> {
               Row(children: [
                 const Icon(Icons.notifications_active, color: Color(0xFFFFD97D), size: 26),
                 const SizedBox(width: 8),
-                Text('回响 · 到点提醒', style: TextStyle(color: Colors.white.withOpacity(0.9), fontSize: 16)),
+                Text(rangeEnd ? '回响 · 时间段结束提醒' : (rangeStart ? '回响 · 时间段开始提醒' : '回响 · 到点提醒'),
+                    style: TextStyle(color: Colors.white.withOpacity(0.9), fontSize: 16)),
               ]),
               const Spacer(),
               Text(t.title, style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.w700, height: 1.3)),
@@ -201,10 +224,19 @@ class _StrongAlertPageState extends State<StrongAlertPage> {
               Text(vibSpecSummary(s), textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.white.withOpacity(0.72), fontSize: 13)),
               const SizedBox(height: 18),
+              if (rangeStart || rangeEnd) Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                    rangeStart
+                        ? '时间段 ${Util.fmtDueRange(t.due, t.end)}：点以下按钮只是确认开始，任务仍留在待办，到结束时再提醒一次'
+                        : '时间段 ${Util.fmtDueRange(t.due, t.end)} 已结束，点「完成」才划掉这条任务',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xFFFFD97D), fontSize: 14, height: 1.45)),
+              ),
               SizedBox(height: 56, child: FilledButton.icon(
                 style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8ED0A5), foregroundColor: const Color(0xFF18301F)),
                 icon: const Icon(Icons.check, size: 26),
-                label: Text(busy ? '处理中…' : '完成', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                label: Text(busy ? '处理中…' : (rangeStart ? '知道了 · 开始' : '完成'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
                 onPressed: busy ? null : () => _finish('done'),
               )),
               const SizedBox(height: 12),

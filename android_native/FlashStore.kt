@@ -40,7 +40,7 @@ object FlashStore {
     const val DEFAULT_NOTE_GROUP = "闪念笔记"
     private val VOICE_RE = Regex("""\[hxvoice:([^\]|]+)\|(\d+)\]""")
 
-    data class QuickParsed(val title: String, val priority: Int, val dueMs: Long?, val repeat: String)
+    data class QuickParsed(val title: String, val priority: Int, val dueMs: Long?, val repeat: String, val endMs: Long? = null)
     data class PlaceOutcome(val ok: Boolean, val desc: String, val kind: String, val targetId: Int)
     data class SimpleTask(val id: Int, val title: String, val note: String, val catId: Int, val subs: String)
     data class NoteGroupItem(val id: Int, val name: String)
@@ -154,6 +154,52 @@ object FlashStore {
     }
 
     // ---------------- 一句话时间/优先级解析（与 lib/nlp.dart 一致） ----------------
+    // 时间段解析：「上午11:00到下午4:00睡觉」「晚上10点到凌晨2点」「11点到4点」等 → 一条任务，开始/结束各提醒一次
+    private const val RANGE_PERIOD = "(?:凌晨|早上|上午|中午|下午|晚上|夜里)?"
+    private const val RANGE_TOKEN = "$RANGE_PERIOD\\s*\\d{1,2}\\s*(?:[:：]\\s*\\d{1,2}|(?:点|时)\\s*(?:半|\\d{1,2}\\s*分?)?)?"
+    private val RANGE_RE = Regex("(从|自)?\\s*($RANGE_TOKEN)\\s*(?:睡|上班|工作|学习|开会|上课|休息|值班)?\\s*(?:一直|直接)?(?:到|至|~|～|—|–|－|-)\\s*($RANGE_TOKEN)")
+    private val CLOCK_TOKEN_RE = Regex("""^(凌晨|早上|上午|中午|下午|晚上|夜里)?\s*(\d{1,2})\s*(?:[:：]\s*(\d{1,2})|(?:点|时)\s*(半|(\d{1,2})\s*分?)?)?$""")
+
+    private fun parseClockToken(token: String): Triple<Int, Int, String>? {
+        val m = CLOCK_TOKEN_RE.find(token.trim()) ?: return null
+        val h = m.groupValues[2].toIntOrNull() ?: return null
+        var mi = 0
+        if (m.groupValues[3].isNotEmpty()) mi = m.groupValues[3].toIntOrNull() ?: 0
+        else if (m.groupValues[4] == "半") mi = 30
+        else if (m.groupValues[5].isNotEmpty()) mi = m.groupValues[5].toIntOrNull() ?: 0
+        if (h > 23 || mi > 59) return null
+        return Triple(h, mi, m.groupValues[1])
+    }
+
+    private fun applyPeriodH(h0: Int, period: String): Int {
+        var h = h0
+        when (period) {
+            "下午", "晚上", "夜里" -> if (h < 12) h += 12
+            "中午" -> if (h in 1..5) h += 12
+            "凌晨" -> if (h == 12) h = 0
+            "早上", "上午" -> if (h == 12) h = 0
+        }
+        return h
+    }
+
+    // 24 小时制 → 中文习惯叫法：上午11:00 / 下午4:00 / 凌晨2:00 / 晚上8:00
+    fun cnClock(ms: Long): String {
+        val c = Calendar.getInstance()
+        c.timeInMillis = ms
+        val h = c.get(Calendar.HOUR_OF_DAY)
+        val mi = c.get(Calendar.MINUTE)
+        val mm = if (mi < 10) "0$mi" else "$mi"
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        val p = when {
+            h < 6 -> "凌晨"
+            h < 12 -> "上午"
+            h == 12 -> "中午"
+            h < 18 -> "下午"
+            else -> "晚上"
+        }
+        return "$p$h12:$mm"
+    }
+
     private val weekMap: LinkedHashMap<String, Int> by lazy {
         val m = LinkedHashMap<String, Int>()
         val arr = listOf("周一" to 1, "周二" to 2, "周三" to 3, "周四" to 4, "周五" to 5, "周六" to 6, "周日" to 7,
@@ -233,43 +279,76 @@ object FlashStore {
             s = s.replace(md.value, "")
         }
 
-        var hh: Int? = null
-        var mm = 0
-        val tRe = Regex("""(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})[点时:：]\s*(半|(\d{1,2})分?)?""")
-        val tm = tRe.find(s)
-        if (tm != null) {
-            var h = tm.groupValues[2].toIntOrNull() ?: 0
-            if (tm.groupValues[3] == "半") mm = 30
-            else if (tm.groupValues[4].isNotEmpty()) mm = tm.groupValues[4].toIntOrNull() ?: 0
-            val period = tm.groupValues[1]
-            if (h < 12 && period.isNotEmpty()) {
-                if (period == "下午" || period == "晚上") h += 12
-                if (period == "中午") h += 12
-            }
-            if (mm !in 0..59) mm = 0
-            if (h in 0..23) {
-                hh = h
-                s = s.removeRange(tm.range)
+        var dueMs: Long? = null
+        var endMs: Long? = null
+
+        // 先识别时间段（A 到 B）：识别成功后不再按单点时间解析
+        val rm = RANGE_RE.find(s)
+        if (rm != null) {
+            val a = parseClockToken(rm.groupValues[2])
+            val b = parseClockToken(rm.groupValues[3])
+            if (a != null && b != null) {
+                var h1 = applyPeriodH(a.first, a.third)
+                var h2 = applyPeriodH(b.first, b.third)
+                if (b.third.isEmpty() && h2 <= h1) {
+                    if (h1 >= 18 && h2 <= 6) h2 += 24   // 晚上10点到2点 → 次日凌晨2点
+                    else h2 += 12                        // 上午11点到4点 → 下午4点
+                }
+                val c1 = day.clone() as Calendar
+                c1.set(Calendar.HOUR_OF_DAY, h1); c1.set(Calendar.MINUTE, a.second)
+                c1.set(Calendar.SECOND, 0); c1.set(Calendar.MILLISECOND, 0)
+                val c2 = day.clone() as Calendar
+                c2.set(Calendar.HOUR_OF_DAY, h2); c2.set(Calendar.MINUTE, b.second)
+                c2.set(Calendar.SECOND, 0); c2.set(Calendar.MILLISECOND, 0)
+                if (!c2.after(c1)) c2.add(Calendar.DAY_OF_MONTH, 1)
+                if (!hasDate && c1.timeInMillis < nowMs) {
+                    c1.add(Calendar.DAY_OF_MONTH, 1)
+                    c2.add(Calendar.DAY_OF_MONTH, 1)
+                }
+                dueMs = c1.timeInMillis
+                endMs = c2.timeInMillis
+                s = s.removeRange(rm.range)
             }
         }
 
-        var dueMs: Long? = null
-        if (hh != null) {
-            val d = day.clone() as Calendar
-            d.set(Calendar.HOUR_OF_DAY, hh); d.set(Calendar.MINUTE, mm); d.set(Calendar.SECOND, 0); d.set(Calendar.MILLISECOND, 0)
-            if (!hasDate && d.timeInMillis < nowMs) d.add(Calendar.DAY_OF_MONTH, 1)
-            dueMs = d.timeInMillis
-        } else if (hasDate) {
-            val d = day.clone() as Calendar
-            d.set(Calendar.HOUR_OF_DAY, 9); d.set(Calendar.MINUTE, 0); d.set(Calendar.SECOND, 0); d.set(Calendar.MILLISECOND, 0)
-            dueMs = d.timeInMillis
+        if (endMs == null) {
+            var hh: Int? = null
+            var mm = 0
+            val tRe = Regex("""(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})[点时:：]\s*(半|(\d{1,2})分?)?""")
+            val tm = tRe.find(s)
+            if (tm != null) {
+                var h = tm.groupValues[2].toIntOrNull() ?: 0
+                if (tm.groupValues[3] == "半") mm = 30
+                else if (tm.groupValues[4].isNotEmpty()) mm = tm.groupValues[4].toIntOrNull() ?: 0
+                val period = tm.groupValues[1]
+                if (h < 12 && period.isNotEmpty()) {
+                    if (period == "下午" || period == "晚上") h += 12
+                    if (period == "中午") h += 12
+                }
+                if (mm !in 0..59) mm = 0
+                if (h in 0..23) {
+                    hh = h
+                    s = s.removeRange(tm.range)
+                }
+            }
+
+            if (hh != null) {
+                val d = day.clone() as Calendar
+                d.set(Calendar.HOUR_OF_DAY, hh); d.set(Calendar.MINUTE, mm); d.set(Calendar.SECOND, 0); d.set(Calendar.MILLISECOND, 0)
+                if (!hasDate && d.timeInMillis < nowMs) d.add(Calendar.DAY_OF_MONTH, 1)
+                dueMs = d.timeInMillis
+            } else if (hasDate) {
+                val d = day.clone() as Calendar
+                d.set(Calendar.HOUR_OF_DAY, 9); d.set(Calendar.MINUTE, 0); d.set(Calendar.SECOND, 0); d.set(Calendar.MILLISECOND, 0)
+                dueMs = d.timeInMillis
+            }
         }
 
         var title = Regex("每天|每日|每周|每星期|每月|重要|紧急|立刻|马上|不重要|随便|有空").replace(s, "")
         title = Regex("""(^|\s)[pP][0-3](\s|$)""").replace(title, " ")
         title = Regex("""\s+""").replace(title, " ").trim()
         if (title.isEmpty()) title = raw.trim()
-        return QuickParsed(title, priority, dueMs, repeat)
+        return QuickParsed(title, priority, dueMs, repeat, endMs)
     }
 
     // ---------------- 相似度（二元+单字指纹余弦） ----------------
@@ -303,14 +382,23 @@ object FlashStore {
     }
 
     // ---------------- 任务 / 子任务 / 笔记写入 ----------------
-    private fun insertTask(db: SQLiteDatabase, title: String, catId: Int, priority: Int, dueMs: Long?, repeat: String, note: String = ""): Int {
+    private fun insertTask(db: SQLiteDatabase, title: String, catId: Int, priority: Int, dueMs: Long?, repeat: String, note: String = "", endMs: Long? = null): Int {
         val cv = ContentValues()
         cv.put("title", title); cv.put("note", note); cv.put("catId", catId); cv.put("priority", priority)
         if (dueMs != null) cv.put("dueMs", dueMs) else cv.putNull("dueMs")
+        if (endMs != null && dueMs != null && endMs > dueMs) cv.put("endMs", endMs)
         cv.put("repeat", repeat); cv.put("done", 0); cv.putNull("doneAtMs"); cv.putNull("deletedAtMs")
         cv.put("subs", "[]"); cv.put("color", 0); cv.put("alertMode", 0); cv.putNull("taskSound")
         cv.put("vibProfile", 0); cv.put("vibOnMs", -1); cv.put("vibOffMs", -1); cv.put("vibDurSec", -1); cv.put("leadMin", 0)
-        return db.insert("tasks", null, cv).toInt()
+        return try {
+            db.insert("tasks", null, cv).toInt()
+        } catch (_: Exception) {
+            // 老库还没有 endMs 列时降级：不带 endMs 再插一次
+            try {
+                cv.remove("endMs")
+                db.insert("tasks", null, cv).toInt()
+            } catch (_: Exception) { -1 }
+        }
     }
 
     private fun appendSub(db: SQLiteDatabase, taskId: Int, text: String) {
@@ -426,18 +514,29 @@ object FlashStore {
                 val title = if (text.isNotEmpty()) (p?.title?.ifEmpty { text } ?: text) else "🎙 语音闪念（${durationSec}秒）"
                 val noteVal = voiceTagOf(audioPath, durationSec)
                 val dueMs = p?.dueMs
-                val newId = insertTask(db, title, 0, p?.priority ?: 1, dueMs, p?.repeat ?: "none", noteVal)
+                val pEnd = p?.endMs
+                val endMsV: Long? = if (dueMs != null && pEnd != null && pEnd > dueMs) pEnd else null
+                val newId = insertTask(db, title, 0, p?.priority ?: 1, dueMs, p?.repeat ?: "none", noteVal, endMsV)
                 var desc = "已存到「未分类」（带语音，可播放）"
                 var tag = "语音 · 未分类"
                 var ctype = COLOR_NONE
                 if (dueMs != null) {
                     val sdf = SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
-                    desc = "已建语音提醒（${sdf.format(Date(dueMs))}）"
-                    tag = "提醒 · " + SimpleDateFormat("M-d HH:mm", Locale.CHINA).format(Date(dueMs))
+                    if (endMsV != null) {
+                        desc = "已建语音时间段提醒（${cnClock(dueMs)}–${cnClock(endMsV)}，开始结束各提醒一次）"
+                        tag = "时间段 · ${cnClock(dueMs)}–${cnClock(endMsV)}"
+                    } else {
+                        desc = "已建语音提醒（${sdf.format(Date(dueMs))}）"
+                        tag = "提醒 · " + SimpleDateFormat("M-d HH:mm", Locale.CHINA).format(Date(dueMs))
+                    }
                     ctype = COLOR_REMIND
                     addNativeAlarmId(context, newId)
                     scheduleNativeAlarm(context, newId, dueMs, 0)
                     pref(context).edit().putLong("alarm_ms_$newId", dueMs).apply()
+                    if (endMsV != null && endMsV > System.currentTimeMillis()) {
+                        scheduleEndAlarm(context, newId, endMsV)
+                        pref(context).edit().putLong("alarm_end_ms_$newId", endMsV).apply()
+                    }
                 }
                 logHistory(db, "语音闪念", "「$title」→ $desc")
                 addCapsule(context, title, "task", newId, "", tag, ctype, 0, dueMs ?: 0L, body = text, audio = audioPath, dur = durationSec)
@@ -509,18 +608,30 @@ object FlashStore {
             }
 
             val targetCatId = if (bestCat != null && bestCatScore >= 0.12) bestCat!!.first else 0
-            val newId = insertTask(db, cleanTitle, targetCatId, p.priority, p.dueMs, p.repeat)
+            val pDue2 = p.dueMs
+            val pEndRaw = p.endMs
+            val pEnd2: Long? = if (pDue2 != null && pEndRaw != null && pEndRaw > pDue2) pEndRaw else null
+            val newId = insertTask(db, cleanTitle, targetCatId, p.priority, p.dueMs, p.repeat, endMs = pEnd2)
             var where = "新建任务到「${catNameOf(cats, targetCatId)}」"
             var tag = if (targetCatId == 0) "未分类" else "分类 · ${catNameOf(cats, targetCatId)}"
             var cType = if (targetCatId == 0) COLOR_NONE else COLOR_CAT
             if (p.dueMs != null) {
                 val sdf = SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
-                where += "（${sdf.format(Date(p.dueMs))} 提醒）"
-                tag = "提醒 · " + SimpleDateFormat("M-d HH:mm", Locale.CHINA).format(Date(p.dueMs))
+                if (pEnd2 != null) {
+                    where += "（${cnClock(p.dueMs)}–${cnClock(pEnd2)} 时间段，开始结束各提醒一次）"
+                    tag = "时间段 · ${cnClock(p.dueMs)}–${cnClock(pEnd2)}"
+                } else {
+                    where += "（${sdf.format(Date(p.dueMs))} 提醒）"
+                    tag = "提醒 · " + SimpleDateFormat("M-d HH:mm", Locale.CHINA).format(Date(p.dueMs))
+                }
                 cType = COLOR_REMIND
                 addNativeAlarmId(context, newId)
                 scheduleNativeAlarm(context, newId, p.dueMs, 0)
                 pref(context).edit().putLong("alarm_ms_$newId", p.dueMs).apply()
+                if (pEnd2 != null && pEnd2 > System.currentTimeMillis()) {
+                    scheduleEndAlarm(context, newId, pEnd2)
+                    pref(context).edit().putLong("alarm_end_ms_$newId", pEnd2).apply()
+                }
             }
             logHistory(db, "闪念归位", "「$text」→ $where")
             addCapsule(context, text, "task", newId, "", tag, cType, targetCatId, p.dueMs ?: 0L)
@@ -603,6 +714,12 @@ object FlashStore {
                         data.put("vibOffMs", c.getInt(11)); data.put("vibDurSec", c.getInt(12))
                         data.put("leadMin", c.getInt(13)); data.put("subs", c.getString(14) ?: "[]")
                     }
+                    // 时间段结束时间（老库无 endMs 列时忽略）
+                    try {
+                        db.rawQuery("SELECT endMs FROM tasks WHERE id=?", arrayOf(tid.toString())).use { c ->
+                            if (c.moveToFirst() && !c.isNull(0)) data.put("endMs", c.getLong(0))
+                        }
+                    } catch (_: Exception) {}
                 }
                 "note" -> {
                     val cid = o.optInt("targetId")
@@ -660,6 +777,7 @@ object FlashStore {
                 cv.put("note", data.optString("note"))
                 cv.put("catId", data.optInt("catId")); cv.put("priority", data.optInt("priority"))
                 if (data.isNull("dueMs")) cv.putNull("dueMs") else cv.put("dueMs", data.optLong("dueMs"))
+                if (data.has("endMs") && !data.isNull("endMs")) cv.put("endMs", data.optLong("endMs"))
                 cv.put("repeat", data.optString("repeat", "none"))
                 cv.put("done", 0); cv.putNull("doneAtMs"); cv.putNull("deletedAtMs")
                 cv.put("subs", data.optString("subs", "[]")); cv.put("color", data.optInt("color"))
@@ -671,8 +789,8 @@ object FlashStore {
                 try {
                     db.insert("tasks", null, cv)
                 } catch (_: Exception) {
-                    cv.remove("id")
-                    db.insert("tasks", null, cv)
+                    cv.remove("id"); cv.remove("endMs")
+                    try { db.insert("tasks", null, cv) } catch (_: Exception) {}
                 }
             }
             "note" -> {
@@ -746,21 +864,27 @@ object FlashStore {
                 val cats = catListInner(db)
                 val cname = catNameOf(cats, newCatId)
                 var dueMs: Long? = null
+                var endMsM: Long? = null
                 var repeat = "none"
                 var priority = 1
                 if (curKind == "task" && snap != null) {
                     val d = snap.getJSONObject("data")
                     if (!d.isNull("dueMs")) dueMs = d.optLong("dueMs")
+                    if (d.has("endMs") && !d.isNull("endMs")) endMsM = d.optLong("endMs")
                     repeat = d.optString("repeat", "none")
                     priority = d.optInt("priority", 1)
                 }
                 val noteVal = if (audioPath != null) voiceTagOf(audioPath, audioDur) else ""
                 val title = if (isVoice) (bodyText.ifEmpty { "🎙 语音闪念（${audioDur}秒）" }) else bodyText
-                val newId = insertTask(db, title, newCatId, priority, dueMs, repeat, noteVal)
+                val newId = insertTask(db, title, newCatId, priority, dueMs, repeat, noteVal, endMsM)
                 if (dueMs != null) {
                     addNativeAlarmId(context, newId)
                     scheduleNativeAlarm(context, newId, dueMs, 0)
                     pref(context).edit().putLong("alarm_ms_$newId", dueMs).apply()
+                    if (endMsM != null && endMsM > System.currentTimeMillis()) {
+                        scheduleEndAlarm(context, newId, endMsM)
+                        pref(context).edit().putLong("alarm_end_ms_$newId", endMsM).apply()
+                    }
                 }
                 val tg = catTag(newCatId, cname, dueMs ?: 0L)
                 found.put("text", title)
@@ -872,6 +996,17 @@ object FlashStore {
                     addNativeAlarmId(context, tid)
                     scheduleNativeAlarm(context, tid, due, 0)
                     pref(context).edit().putLong("alarm_ms_$tid", due).apply()
+                }
+                // 时间段任务的结束闹钟
+                if (snap.optString("kind") == "task") {
+                    val sd = snap.optJSONObject("data")
+                    val snapEnd = if (sd != null && sd.has("endMs") && !sd.isNull("endMs")) sd.optLong("endMs") else 0L
+                    if (snapEnd > System.currentTimeMillis()) {
+                        val tid = snap.optInt("targetId")
+                        addNativeAlarmId(context, tid)
+                        scheduleEndAlarm(context, tid, snapEnd)
+                        pref(context).edit().putLong("alarm_end_ms_$tid", snapEnd).apply()
+                    }
                 }
                 logHistory(db, "撤销改归位", "回到「${found.optString("tag")}」")
                 saveCapsules(context, arr)
@@ -1182,6 +1317,37 @@ object FlashStore {
         } catch (_: Exception) {}
     }
 
+    // 时间段任务「开始提醒」确认（点完成/知道了/停止本次）：
+    // 只撤掉开始这一次的闹钟与通知，任务不划掉，结束闹钟与结束提醒原样保留。
+    fun ackNativeStart(context: Context, taskId: Int) {
+        try {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val base = Intent(context, FlashAlarmReceiver::class.java).setAction(ACTION_FLASH_ALARM)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+            am.cancel(PendingIntent.getBroadcast(context, taskId, base, flags))
+            am.cancel(PendingIntent.getBroadcast(context, 2000000 + taskId, base, flags))
+        } catch (_: Exception) {}
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(91000000 + taskId)
+            nm.cancel(91000000 + END_NOTIF_OFFSET + taskId)
+        } catch (_: Exception) {}
+        try {
+            val p = pref(context)
+            val endAt = p.getLong("alarm_end_ms_$taskId", -1L)
+            val ed = p.edit().remove("alarm_ms_$taskId")
+            if (endAt > System.currentTimeMillis()) {
+                // 时间段还没结束：保留原生管理标记，结束闹钟继续有效
+                ed.apply()
+            } else {
+                val set = p.getStringSet("alarm_ids", emptySet()) ?: emptySet()
+                val n = HashSet(set); n.remove(taskId.toString())
+                ed.putStringSet("alarm_ids", n).remove("alarm_end_ms_$taskId").apply()
+            }
+        } catch (_: Exception) {}
+    }
+
     // Dart rescheduleAll 时调用：同步原生管理闹钟并返回原生管理的 taskId 列表（Dart 跳过防双响）
     fun syncNativeAlarms(context: Context, rawList: List<Any>): List<Int> = synchronized(lock) {
         val now = System.currentTimeMillis()
@@ -1233,9 +1399,10 @@ object FlashStore {
                     }
                 }
                 // 时间段任务的「结束提醒」：同一条任务、同一个 taskId，到结束时间再响一次
+                // 注意：只要还没到结束时间就必须保留（哪怕只剩几秒），否则短时间段会被重排误取消
                 val endMs = dbRow.second
                 val storedEnd = p.getLong("alarm_end_ms_$id", -1L)
-                if (endMs != null && endMs > now + 30000) {
+                if (endMs != null && endMs > now) {
                     if (storedEnd != endMs) {
                         scheduleEndAlarm(context, id, endMs)
                         p.edit().putLong("alarm_end_ms_$id", endMs).apply()

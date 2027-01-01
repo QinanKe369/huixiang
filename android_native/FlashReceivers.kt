@@ -158,7 +158,8 @@ class FlashAlarmReceiver : BroadcastReceiver() {
         val endReminder = intent.getBooleanExtra("endReminder", false)
         if (taskId <= 0) return
         if (action == FlashStore.ACTION_STOP_FLASH_ALARM) {
-            FlashStore.cancelNativeAlarm(context, taskId)
+            // 只停这一次：时间段任务若还没到结束时间，保留结束闹钟继续提醒
+            FlashStore.ackNativeStart(context, taskId)
             return
         }
         if (action != FlashStore.ACTION_FLASH_ALARM) return

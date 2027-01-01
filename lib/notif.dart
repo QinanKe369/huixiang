@@ -384,6 +384,28 @@ Future<void> cancelTaskNotifications(int taskId) async {
   } catch (_) {}
 }
 
+/// 时间段任务是否正处在「已开始、未结束」的进行中状态（此刻响的是开始提醒）
+bool isRangeStartPending(Task t, {DateTime? now}) {
+  if (t.dueMs == null || t.endMs == null || t.endMs! <= t.dueMs!) return false;
+  final n = now ?? DateTime.now();
+  return n.isBefore(DateTime.fromMillisecondsSinceEpoch(t.endMs!));
+}
+
+/// 时间段任务在「开始提醒」上点完成/知道了：绝不把整条任务标成已完成。
+/// 只停掉开始这一次的铃声、震动和开始通知；任务留在待办里，结束提醒原样保留。
+Future<void> ackRangeStart(Task t) async {
+  final id = t.id ?? 0;
+  await stopForegroundAlert();
+  if (id <= 0) return;
+  try { await plugin.cancel(id); } catch (_) {}
+  try { await plugin.cancel(50000000 + id); } catch (_) {}
+  for (var k = 1; k <= 5; k++) { try { await plugin.cancel(90000000 + id * 10 + k); } catch (_) {} }
+  // 原生侧：只取消开始闹钟/开始通知，保留结束闹钟（结束时间未到）
+  try { await _alertChannel.invokeMethod('ackNativeStart', {'id': id}); } catch (_) {}
+  // 兜底重排：确保结束提醒（原生结束闹钟 / Flutter 结束通知）一定在
+  await rescheduleAll();
+}
+
 Future<void> snoozeTask10Min(Task t) async {
   try {
     final when = DateTime.now().add(const Duration(minutes: 10));

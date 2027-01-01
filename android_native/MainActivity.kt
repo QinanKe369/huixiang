@@ -275,6 +275,11 @@ class MainActivity : FlutterActivity() {
                         FlashStore.cancelNativeAlarm(this, id)
                         result.success(true)
                     }
+                    "ackNativeStart" -> {
+                        val id = (call.argument<Number>("id") ?: 0).toInt()
+                        FlashStore.ackNativeStart(this, id)
+                        result.success(true)
+                    }
                     "restartSidebar" -> {
                         val ctx = applicationContext
                         Thread {

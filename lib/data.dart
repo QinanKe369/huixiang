@@ -98,6 +98,8 @@ class Task {
       );
   DateTime? get due => dueMs == null ? null : DateTime.fromMillisecondsSinceEpoch(dueMs!);
   DateTime? get end => endMs == null ? null : DateTime.fromMillisecondsSinceEpoch(endMs!);
+  /// 是否为时间段任务（有开始也有结束，且结束晚于开始）
+  bool get isRange => dueMs != null && endMs != null && endMs! > dueMs!;
 
   // 象限自动判定：手动指定(1~4)优先；未指定时 高优/24h内=重要或紧急 组合
   int effectiveQuadrant() {

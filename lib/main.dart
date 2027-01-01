@@ -181,14 +181,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final t = await _findTask(tid);
     if (t == null) return;
     if (actionId == 'done') {
-      if (!t.done) await DB.toggleDone(t);
-      await cancelTaskNotifications(tid);
+      if (isRangeStartPending(t)) {
+        // 时间段「开始提醒」：只确认开始，不划掉任务，任务留待办，结束提醒保留
+        await ackRangeStart(t);
+      } else {
+        if (!t.done) await DB.toggleDone(t);
+        await cancelTaskNotifications(tid);
+      }
       reload();
       return;
     }
     if (actionId == 'snooze10') {
-      await cancelTaskNotifications(tid);
-      await snoozeTask10Min(t);
+      if (isRangeStartPending(t)) {
+        await ackRangeStart(t); // 只停开始这一次，结束提醒保留
+        await snoozeTask10Min(t);
+      } else {
+        await cancelTaskNotifications(tid);
+        await snoozeTask10Min(t);
+      }
       reload();
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('已延后 10 分钟再提醒')));
@@ -207,8 +217,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     for (final t in tasks) {
       if (t.id == null || t.done || t.deletedAtMs != null || t.dueMs == null) continue;
       final spec = await resolveVibSpec(t);
+      final isRange = t.isRange;
       final triggers = <int>[t.dueMs!];
-      if (spec.gapMin > 0 && spec.repeatMax > 0) {
+      if (isRange) {
+        // 时间段任务：开始、结束各弹一次（不叠加补提醒）
+        triggers.add(t.endMs!);
+      } else if (spec.gapMin > 0 && spec.repeatMax > 0) {
         final n = spec.repeatMax.clamp(0, 5);
         for (var k = 1; k <= n; k++) {
           triggers.add(t.dueMs! + k * spec.gapMin * 60000);
